@@ -9,26 +9,52 @@ This repository is derived from
 Giacinto (MIT licence, kept in [LICENSE](LICENSE); its history is kept here up
 to commit `000e372`). The changes since then: the Python conversion and
 reference tooling is removed, the speech decoder and the diffusion head are
-faster on CUDA, and the defaults for VibeVoice-Realtime-0.5B are 5 diffusion
-steps at cfg 1.5. Models are taken ready-made as GGUF files; this repository
-does not convert them.
+faster on CUDA, it reads the VibeVoice-1.5B file published for audio.cpp and
+clones a voice with it, the 1.5B generates speech as Microsoft's code does,
+both models default to 5 diffusion steps at cfg 1.5 with seed 1234, and a
+render's length limit is each model's own. Models are taken ready-made as GGUF
+files; there is no conversion step.
 
-## Model used
+## Models
 
-All figures below were measured with:
+It reads both GGUF file formats in use for VibeVoice, so each of these files
+loads as downloaded:
 
-- VibeVoice-Realtime-0.5B, the `q8_0` GGUF `vibevoice-realtime-0.5B-q8_0.gguf`
-  with `tokenizer.gguf` and the voice `voice-en-Emma.gguf`, all from
-  [huggingface.co/mudler/vibevoice.cpp-models](https://huggingface.co/mudler/vibevoice.cpp-models)
-- an 8 GB GPU (CUDA)
+- VibeVoice-Realtime-0.5B, `vibevoice-realtime-0.5B-q8_0.gguf` from
+  [huggingface.co/mudler/vibevoice.cpp-models](https://huggingface.co/mudler/vibevoice.cpp-models),
+  with a voice file from the same place (the figures below use
+  `voice-en-Emma.gguf`)
+- VibeVoice-1.5B, `VibeVoice-1.5B-GGUF/vibevoice-1.5b-q8_0.gguf` from
+  [huggingface.co/audio-cpp/audio.cpp-gguf](https://huggingface.co/audio-cpp/audio.cpp-gguf),
+  which clones a voice from a short recording (`--ref-audio`)
+- `tokenizer.gguf` from
+  [huggingface.co/mudler/vibevoice.cpp-models](https://huggingface.co/mudler/vibevoice.cpp-models),
+  needed by both
 
-The 1.5B and ASR models were not measured here; the 1.5B defaults are
-unchanged (20 steps, cfg 1.3).
+All figures below were measured with these files on an 8 GB GPU (CUDA). The
+ASR model was not measured here.
 
-## Recommended settings
+## Default settings
 
-For VibeVoice-Realtime-0.5B: `--steps 5 --cfg 1.5`. These are the defaults,
-and the settings of Microsoft's own realtime demo.
+Both models default to `--steps 5 --cfg 1.5 --seed 1234`; these are the
+settings for proper rendering out of the box. 5 steps at cfg 1.5 are the
+settings of Microsoft's own realtime demo.
+
+What Whisper heard with the defaults, on the English passage below (a time,
+a date, a sum in pounds, a percentage, page numbers):
+
+- Realtime-0.5B, voice en-Emma: every number right, word match 0.93.
+- 1.5B, a 3.5 s reference recording: every number right, word match 0.96.
+  Over ten 1.5B renders with other seeds (seeds 1 to 6 at 5 steps, cfg 1.5;
+  seeds 1234, 1 and 2 at 20 steps, cfg 1.3), "4.5%" came out as "4-5%" once
+  (20 steps, cfg 1.3, seed 1) and "pages 214 to 219" as "pages 2119" once
+  (5 steps, cfg 1.5, seed 6); the time "10:45" was right in all ten.
+
+A render ends when the model ends its speech, at the latest at the length
+limit Microsoft's code sets for the model: for the Realtime-0.5B its positions
+less the prompt; for the 1.5B also at most twice the prompt. `--max-frames N`
+overrides that limit; for the 1.5B it counts generation steps, its speech
+start and end markers included.
 
 ## Flaws found in upstream
 
@@ -40,26 +66,45 @@ and the settings of Microsoft's own realtime demo.
   audio. This repository moves ggml to the upstream commit with the fix
   (`af684904`) and computes the decoder's transposed convolutions as one
   matrix product plus an overlap-add.
+- Upstream stops every render after 200 speech frames by default, about 27
+  seconds of audio, where Microsoft's code sets a limit per model
+  ([issue 11](https://github.com/localai-org/vibevoice.cpp/issues/11)).
+- Upstream's 1.5B generation differs from Microsoft's: the prompt's lines
+  are not written as Microsoft's processor writes them, the reference voice
+  is not sampled and scaled as Microsoft's, the guidance branch without the
+  text is not Microsoft's, the next token is not chosen among the same
+  four, and each new frame is fed back without being decoded and encoded
+  again. With the 1.5B file above and that generation, the time "10:45" was
+  heard wrong in 5 of 10 renders and "4.5%" in 3 of 10; generating as
+  Microsoft's does, 0 of 10 and 1 of 10.
 
 ## Speed
 
-One English passage of 114 words, voice en-Emma, `--seed 1 --max-frames
-2000`, each run once on the GPU above. Seconds of wall time per minute of
-audio, model load included; word match is the share of the passage's words
-that Whisper large-v3-turbo heard in the result.
+One English passage of 114 words (two sentences of prose, then a time, a
+date, a sum in pounds, a percentage and page numbers), each run once on the
+GPU above. Seconds of wall time per minute of audio, model load included;
+word match is the share of the passage's words that Whisper large-v3-turbo
+heard in the result. Realtime-0.5B with the voice en-Emma; 1.5B with a 3.5 s
+reference recording. The upstream rows and the first two of this repository
+ran with `--seed 1 --max-frames 2000`, the others with the defaults' seed
+1234 to the model's own limit.
 
-| Build | Steps / cfg | s per minute of audio | Word match |
-|---|---|---:|---:|
-| upstream `000e372` | 20 / 1.3 | 207.0 | 0.93 |
-| upstream `000e372` | 5 / 1.5 | 188.3 | 0.79 |
-| this repository | 20 / 1.3 | 19.3 | 0.93 |
-| this repository | 5 / 1.5 | 15.6 | 0.94 |
+| Build | Model | Steps / cfg | s per minute of audio | Word match |
+|---|---|---|---:|---:|
+| upstream `000e372` | Realtime-0.5B | 20 / 1.3 | 207.0 | 0.93 |
+| upstream `000e372` | Realtime-0.5B | 5 / 1.5 | 188.3 | 0.79 |
+| this repository | Realtime-0.5B | 20 / 1.3 | 19.3 | 0.93 |
+| this repository | Realtime-0.5B | 5 / 1.5 | 15.6 | 0.94 |
+| this repository | Realtime-0.5B | 5 / 1.5 (default) | 12.5 | 0.93 |
+| this repository | 1.5B | 5 / 1.5 (default) | 45.6 | 0.96 |
+| this repository | 1.5B | 20 / 1.3 | 47.3 | 0.93 |
 
-Besides the ggml fix: the speech decoder runs in pieces of 12 frames when
-the whole audio is returned, the language model's key/value cache is kept in
-F16 when flash attention is available, the diffusion head computes its
-conditioning once per frame and reuses its step graphs, and CUDA graphs are
-on.
+Over the ten 1.5B renders with other seeds: 43.0 to 47.3 s per minute, word
+match 0.91 to 0.96. The card's memory peaked at 4868 MiB for the
+Realtime-0.5B default and at 5360 MiB for the 1.5B default (3958 to 6330 MiB
+over the ten). The 1.5B decodes and encodes each frame again to feed it
+back, as Microsoft's generation does; without that it took 21.3 to 24.7 s
+per minute, with the numbers misread above.
 
 ## Build
 
@@ -78,10 +123,10 @@ Without `-DVIBEVOICE_GGML_CUDA=ON` it builds for the CPU.
 ## Usage
 
 ```bash
-base=https://huggingface.co/mudler/vibevoice.cpp-models/resolve/main
+mudler=https://huggingface.co/mudler/vibevoice.cpp-models/resolve/main
 mkdir -p models
 for f in vibevoice-realtime-0.5B-q8_0.gguf tokenizer.gguf voice-en-Emma.gguf; do
-  curl -fL -o "models/$f" "$base/$f"
+  curl -fL -o "models/$f" "$mudler/$f"
 done
 
 ./build/bin/vibevoice-cli tts \
@@ -92,8 +137,25 @@ done
   --out hello.wav
 ```
 
-`--max-frames` caps the length (default 200 frames, about 27 seconds of
-audio); raise it for longer text. `vibevoice-cli help` lists every option.
+Cloning a voice with the 1.5B: `--ref-audio` takes a WAV of a few seconds
+of the voice to clone (another sample rate is converted to 24 kHz, stereo
+mixed to mono).
+
+```bash
+curl -fL -o models/vibevoice-1.5b-q8_0.gguf \
+  https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/VibeVoice-1.5B-GGUF/vibevoice-1.5b-q8_0.gguf
+
+./build/bin/vibevoice-cli tts \
+  --model models/vibevoice-1.5b-q8_0.gguf \
+  --tokenizer models/tokenizer.gguf \
+  --ref-audio my_voice.wav \
+  --text-file chapter.txt \
+  --out chapter.wav
+```
+
+With several `--ref-audio` files, one per speaker, the text gives each line
+as `Speaker 0: ...`, `Speaker 1: ...`. `vibevoice-cli help` lists every
+option.
 
 From another program, the C API in
 [`include/vibevoice_capi.h`](include/vibevoice_capi.h) does the same:
