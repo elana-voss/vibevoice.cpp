@@ -125,8 +125,8 @@ struct ggml_tensor* sconv1d_causal_streaming(struct ggml_context* ctx,
 
     // Concat prefix and x along dim 0 (time). When prefix is null we just
     // run the conv on x directly (= context_size 0, no extra padding needed).
-    struct ggml_tensor* xp = x;
-    if (prefix) xp = ggml_concat(ctx, prefix, x, /*dim=*/0);
+    struct ggml_tensor* xcat = prefix ? ggml_concat(ctx, prefix, x, /*dim=*/0) : x;
+    struct ggml_tensor* xp   = xcat;
 
     // Optional right-pad for stride alignment, on the FINAL chunk only.
     int extra = 0;
@@ -155,7 +155,7 @@ struct ggml_tensor* sconv1d_causal_streaming(struct ggml_context* ctx,
         if (!ggml_is_contiguous(xp)) xp = ggml_cont(ctx, xp);
         struct ggml_tensor* kf = (kernel->type == GGML_TYPE_F32)
                                    ? kernel : ggml_cast(ctx, kernel, GGML_TYPE_F32);
-        struct ggml_tensor* kt = ggml_cont(ctx, ggml_reshape_2d(ctx, kf, K, C_in));  // [K, C]
+        struct ggml_tensor* kt = ggml_reshape_2d(ctx, kf, K, C_in);  // [K, C], kf contiguous
         const int64_t T_out = xp->ne[0] - static_cast<int64_t>(K - 1) * dilation;
         y = nullptr;
         for (int j = 0; j < K; ++j) {
@@ -182,7 +182,7 @@ struct ggml_tensor* sconv1d_causal_streaming(struct ggml_context* ctx,
         const int start   = std::max(0, T_avail - context);
         // ggml_view_3d operates on bytes; offset = start * nb[0]. Use the
         // pre-extra-pad tensor so we don't include any zeros we just added.
-        struct ggml_tensor* base = prefix ? ggml_concat(ctx, prefix, x, /*dim=*/0) : x;
+        struct ggml_tensor* base = xcat;
         struct ggml_tensor* view = ggml_view_3d(
             ctx, base,
             /*ne0=*/context,
@@ -271,7 +271,7 @@ struct ggml_tensor* sconv_transpose1d_causal_streaming(struct ggml_context* ctx,
 
     // Cache the last L input frames for the next chunk's left context.
     if (L > 0) {
-        struct ggml_tensor* base = prefix ? ggml_concat(ctx, prefix, x, /*dim=*/0) : x;
+        struct ggml_tensor* base = xp;  // the prefix-and-input concat the conv read
         const int T_avail = T_in + L;
         const int start   = std::max(0, T_avail - L);
         struct ggml_tensor* view = ggml_view_3d(ctx, base,
