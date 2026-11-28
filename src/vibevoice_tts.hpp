@@ -157,9 +157,10 @@ constexpr uint32_t kDefaultSeed = 1234;
 //   realtime-0.5b: max_position - prompt_len (Microsoft's
 //     modeling_vibevoice_streaming_inference.py, generate()), prompt_len the
 //     voice prefix plus the text tokens, so no position past the model's;
-//   1.5b: min(max_position - prompt_len, 2.0 x prompt_len) (audio.cpp's
-//     generator.cpp, max_generation_steps; Microsoft's own 1.5B inference
-//     file is no longer published).
+//   1.5b: min(max_position - prompt_len, 2.0 x prompt_len) (Microsoft's
+//     modeling_vibevoice_inference.py, generate(): max_length_times 2;
+//     removed from microsoft/VibeVoice, kept at
+//     github.com/vibevoice-community/VibeVoice).
 // asked > 0 overrides the rule, but never past max_position - prompt_len.
 int speech_frame_limit(const std::string& variant, int max_position,
                        int prompt_len, int asked);

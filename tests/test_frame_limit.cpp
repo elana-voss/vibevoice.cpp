@@ -1,8 +1,8 @@
 // The speech length limit follows each model's own rule (no model needed):
 //   realtime-0.5b: max_position_embeddings - prompt (Microsoft's
 //     modeling_vibevoice_streaming_inference.py, generate());
-//   1.5b: min(max_position_embeddings - prompt, 2.0 x prompt) (audio.cpp,
-//     src/models/vibevoice/generator.cpp, max_generation_steps).
+//   1.5b: min(max_position_embeddings - prompt, 2.0 x prompt) (Microsoft's
+//     modeling_vibevoice_inference.py, generate(), max_length_times 2).
 // A frame count asked for overrides it, never past the model's positions.
 
 #include "vibevoice_tts.hpp"

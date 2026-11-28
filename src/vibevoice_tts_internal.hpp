@@ -48,6 +48,14 @@ int tts_15b_generate(VibeVoiceModel*            model,
                      const VibeVoiceTTSParams&  p,
                      std::vector<float>*        samples);
 
+// The 1.5B prompt's script, the lines after " Text input:\n", as Microsoft's
+// VibeVoiceProcessor._parse_script makes them: one " Speaker N: <text>\n"
+// per "Speaker N:" line, its text trimmed, ids shifted down when the lowest
+// is above 0. A line without a tag continues the line before it (a first
+// one starts Speaker 0); text without any tag is one Speaker 0 line, its
+// line breaks and runs of space one space each.
+std::string script_lines_15b(const std::string& text);
+
 }  // namespace vv
 
 #endif  // VIBEVOICE_TTS_INTERNAL_HPP

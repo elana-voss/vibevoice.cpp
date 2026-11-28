@@ -44,21 +44,70 @@ namespace vv {
 
 namespace {
 
+// Spaces, tabs and line breaks trimmed from both ends.
+std::string trim_space(const std::string& s) {
+    const char* ws = " \t\r\n\f\v";
+    const size_t b = s.find_first_not_of(ws);
+    if (b == std::string::npos) return {};
+    return s.substr(b, s.find_last_not_of(ws) - b + 1);
+}
+
+// Each run of spaces, tabs and line breaks one space, ends trimmed.
+std::string collapse_space(const std::string& s) {
+    std::string out;
+    bool gap = false;
+    for (char c : s) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v') {
+            gap = true;
+            continue;
+        }
+        if (gap && !out.empty()) out += ' ';
+        gap = false;
+        out += c;
+    }
+    return out;
+}
+
+}  // namespace
+
+std::string script_lines_15b(const std::string& text) {
+    static const std::regex tag(R"(^Speaker\s+(\d+)\s*:\s*([\s\S]*)$)",
+                                std::regex::icase);
+    struct Line { int id; std::string text; };
+    std::vector<Line> lines;
+    size_t start = 0;
+    while (start <= text.size()) {
+        const size_t end = text.find('\n', start);
+        const std::string raw = trim_space(text.substr(
+            start, end == std::string::npos ? std::string::npos : end - start));
+        std::smatch m;
+        if (!raw.empty() && std::regex_match(raw, m, tag)) {
+            lines.push_back({std::atoi(m[1].str().c_str()), trim_space(m[2].str())});
+        } else if (!raw.empty()) {
+            if (lines.empty()) lines.push_back({0, raw});
+            else lines.back().text += (lines.back().text.empty() ? "" : " ") + raw;
+        }
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    if (lines.empty()) lines.push_back({0, std::string()});
+    int lowest = lines.front().id;
+    for (const auto& l : lines) lowest = std::min(lowest, l.id);
+    std::string out;
+    for (const auto& l : lines) {
+        out += " Speaker " + std::to_string(lowest > 0 ? l.id - 1 : l.id) + ": " +
+               collapse_space(l.text) + "\n";
+    }
+    return out;
+}
+
+namespace {
+
 constexpr int kSpeech15bStartId = 151652;  // <|vision_start|>
 constexpr int kSpeech15bEndId   = 151653;  // <|vision_end|>
 constexpr int kSpeech15bDiffId  = 151654;  // <|vision_pad|>
 constexpr int kSpeech15bImgPadId = 151655; // <|image_pad|> — negative branch
 constexpr int kSpeech15bCompressRatio = 3200;
-
-// Returns true if `text` already contains a "Speaker N:" line marker
-// anywhere — in which case the caller wants the multi-speaker dialog
-// passed through verbatim. Otherwise we wrap the whole thing as a
-// single Speaker 0 line.
-bool text_has_speaker_prefix(const std::string& text) {
-    static const std::regex re(R"(\bSpeaker\s+\d+\s*:)",
-                                std::regex::ECMAScript);
-    return std::regex_search(text, re);
-}
 
 // Build the 1.5B prompt as a literal byte-BPE string. The tokenizer's
 // special-token matching rewrites the bracketed markers into single token
@@ -86,18 +135,7 @@ std::string build_prompt_15b(const std::vector<int>& vae_tok_lens,
         out += "<|vision_end|>\n";
     }
     out += " Text input:\n";
-    if (text_has_speaker_prefix(text)) {
-        // User already supplied speaker-tagged dialog; pass through.
-        // Each line should begin with " Speaker N:" — we add the
-        // leading space if the user forgot it on the first line.
-        if (!text.empty() && text[0] != ' ') out += ' ';
-        out += text;
-        if (out.empty() || out.back() != '\n') out += "\n";
-    } else {
-        out += " Speaker 0:";
-        out += text;
-        out += "\n";
-    }
+    out += script_lines_15b(text);
     out += " Speech output:\n";
     out += "<|vision_start|>";
     return out;
