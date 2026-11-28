@@ -8,6 +8,16 @@
 
 namespace vv {
 
+// fseek takes a long, 32 bits on Windows: a tensor past 2 GiB (the 1.5B
+// model's file is 3.2 GB) could not be reached.
+static int seek64(FILE* fp, size_t off) {
+#ifdef _WIN32
+    return _fseeki64(fp, static_cast<long long>(off), SEEK_SET);
+#else
+    return fseeko(fp, static_cast<off_t>(off), SEEK_SET);
+#endif
+}
+
 ModelLoader::ModelLoader() = default;
 
 ModelLoader::~ModelLoader() {
@@ -91,7 +101,7 @@ bool ModelLoader::load(const std::string& path) {
         const size_t sz  = gguf_get_tensor_size(gguf_, i);
         if (sz == 0) continue;
         if (stage.size() < sz) stage.resize(sz);
-        if (std::fseek(fp, static_cast<long>(off), SEEK_SET) != 0
+        if (seek64(fp, off) != 0
          || std::fread(stage.data(), 1, sz, fp) != sz) {
             VV_LOG_ERROR("ModelLoader: read failed for tensor %s", name);
             std::fclose(fp);
