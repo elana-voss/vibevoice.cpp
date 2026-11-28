@@ -24,10 +24,13 @@ struct ggml_tensor* conv_transpose_1d_gemm(struct ggml_context* ctx,
     const size_t f = ggml_element_size(y);
     struct ggml_tensor* a = ggml_view_3d(ctx, y, s, Co, T, K * f, K * Co * f, 0);
     struct ggml_tensor* b = ggml_view_3d(ctx, y, s, Co, T, K * f, K * Co * f, s * f);
-    a = ggml_pad_ext(ctx, ggml_cont(ctx, a), 0, 0, 0, 0, 0, 1, 0, 0);          // [s, Co, T+1]
-    b = ggml_pad_ext(ctx, ggml_cont(ctx, b), 0, 0, 0, 0, 1, 0, 0, 0);
-    struct ggml_tensor* z = ggml_cont(ctx, ggml_permute(ctx, ggml_add(ctx, a, b), 0, 2, 1, 3));
-    return ggml_reshape_3d(ctx, z, s * (T + 1), Co, 1);                         // [(T+1)*s, Co, 1]
+    // Time goes into dim 0 before the pad: CUDA's pad puts dims 1-3 on grid
+    // axes limited to 65535, which a whole decode's T exceeds.
+    a = ggml_reshape_2d(ctx, ggml_cont(ctx, ggml_permute(ctx, a, 0, 2, 1, 3)), s * T, Co);
+    b = ggml_reshape_2d(ctx, ggml_cont(ctx, ggml_permute(ctx, b, 0, 2, 1, 3)), s * T, Co);
+    a = ggml_pad_ext(ctx, a, 0, s, 0, 0, 0, 0, 0, 0);                          // [s*(T+1), Co]
+    b = ggml_pad_ext(ctx, b, s, 0, 0, 0, 0, 0, 0, 0);
+    return ggml_reshape_3d(ctx, ggml_add(ctx, a, b), s * (T + 1), Co, 1);       // [(T+1)*s, Co, 1]
 }
 
 struct ggml_tensor* conv_transpose_1d_any(struct ggml_context* ctx,

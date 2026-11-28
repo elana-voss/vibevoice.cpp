@@ -24,17 +24,21 @@ namespace {
 bool run_single(struct ggml_tensor* w, struct ggml_tensor* b,
                 const std::vector<float>& in, int T, int C_in, int stride,
                 std::vector<float>* out, int* T_out, int* C_out) {
-    struct ggml_init_params p{}; p.mem_size = 64ull<<20; p.no_alloc = false;
+    // On the same backend as the weights: a CPU compute would read the
+    // weights' device memory through a host pointer when that backend is a GPU.
+    struct ggml_init_params p{}; p.mem_size = ggml_tensor_overhead()*8192 + ggml_graph_overhead_custom(8192,false); p.no_alloc = true;
     struct ggml_context* ctx = ggml_init(p);
     struct ggml_tensor* x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, T, C_in, 1);
-    std::memcpy(x->data, in.data(), sizeof(float)*in.size());
     struct ggml_tensor* y = vv::sconv_transpose1d_causal(ctx, x, w, b, stride);
-    struct ggml_cgraph* gf = ggml_new_graph(ctx); ggml_build_forward_expand(gf, y);
-    if (ggml_graph_compute_with_ctx(ctx, gf, 1) != GGML_STATUS_SUCCESS) { ggml_free(ctx); return false; }
+    struct ggml_cgraph* gf = ggml_new_graph_custom(ctx, 8192, false); ggml_build_forward_expand(gf, y);
+    ggml_backend_buffer_t buf = vv::allocate_ctx_tensors(ctx);
+    if (!buf) { ggml_free(ctx); return false; }
+    ggml_backend_tensor_set(x, in.data(), 0, sizeof(float)*in.size());
+    if (!vv::compute_graph(gf)) { ggml_backend_buffer_free(buf); ggml_free(ctx); return false; }
     *T_out = (int)y->ne[0]; *C_out = (int)y->ne[1];
     out->assign((size_t)y->ne[0]*y->ne[1], 0.f);
-    std::memcpy(out->data(), y->data, sizeof(float)*out->size());
-    ggml_free(ctx); return true;
+    ggml_backend_tensor_get(y, out->data(), 0, sizeof(float)*out->size());
+    ggml_backend_buffer_free(buf); ggml_free(ctx); return true;
 }
 
 // One streaming chunk (mirrors test_encoder_chunked_parity per-chunk block).

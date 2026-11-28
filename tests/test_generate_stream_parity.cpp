@@ -73,6 +73,7 @@ int main() {
     p.max_speech_frames = 60;
     p.n_diffusion_steps = 10;
     p.seed              = 12345;   // fixed so batch and streaming are identical
+    p.min_decode_frames = 12;      // the batch path's piece size, for both calls
     p.verbose           = false;
 
     // ---- 1. batch reference ----

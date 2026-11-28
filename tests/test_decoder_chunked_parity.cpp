@@ -1,5 +1,9 @@
 // Decoder chunked-vs-single-shot parity. Gated: needs a realtime-0.5b gguf via
-// VIBEVOICE_TTS_MODEL. Proves run_decoder_chunk_streaming == decode_latent_sequence.
+// VIBEVOICE_TTS_MODEL. Proves run_decoder_chunk_streaming == decode_latent_sequence
+// within float rounding, on random latents at the model's scale (latent /
+// speech_scaling - speech_bias, as generation feeds the decoder; unscaled N(0,1)
+// latents decode to near silence, where rounding dominates). Prints the error
+// per 6-frame window.
 #include "vibevoice.h"
 #include "vibevoice_tts.hpp"
 #include "acoustic_tokenizer.hpp"
@@ -20,7 +24,7 @@ int main() {
     const int N = 48;  // frames (~6.4 s), multiple of the 6-frame window
     std::mt19937 rng(1234); std::normal_distribution<float> nd(0.f,1.f);
     std::vector<float> scaled((size_t)latent*N);
-    for (auto& v : scaled) v = nd(rng);
+    for (auto& v : scaled) v = nd(rng) / model.cfg.speech_scaling - model.cfg.speech_bias;
 
     // Reference: single-shot decode. decode_latent_sequence takes per-frame
     // [latent] latents (frame-major, latent-fastest) and applies the ggml-order
@@ -49,6 +53,12 @@ int main() {
     double sd=0, sr=0, maxabs=0;
     for (size_t i=0;i<ref.size();++i){ double d=(double)ref[i]-got[i]; sd+=d*d; sr+=(double)ref[i]*ref[i]; maxabs=std::max(maxabs,std::fabs(d)); }
     const double rmse=std::sqrt(sd/ref.size()), rref=std::sqrt(sr/ref.size());
+    const size_t per_win = ref.size() / (N / W);
+    for (size_t w0 = 0; w0 < ref.size(); w0 += per_win) {
+        double a=0, b=0;
+        for (size_t i=w0;i<std::min(ref.size(),w0+per_win);++i){ double d=(double)ref[i]-got[i]; a+=d*d; b+=(double)ref[i]*ref[i]; }
+        std::printf("window %zu: rmse/rms=%.4f rms=%.3g\n", w0/per_win, std::sqrt(a/std::max(b,1e-30)), std::sqrt(b/per_win));
+    }
     std::printf("decoder parity: max_abs=%.4f rmse/rms=%.4f\n", maxabs, rmse/std::max(rref,1e-12));
     if (rmse/std::max(rref,1e-12) > 0.01) { std::fprintf(stderr,"FAIL: decoder streaming diverges\n"); return 6; }
     return 0;

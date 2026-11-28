@@ -1,9 +1,11 @@
 // Streaming C ABI parity test for vv_capi_tts_stream (include/vibevoice_capi.h).
 //
-// Proves the callback path is bit-for-bit identical to the file path: the
-// int16 PCM delivered to vv_pcm_cb, concatenated, must equal the PCM samples
-// vv_capi_tts writes to a WAV for the same text/voice/seed. Same generate
-// path, same float→int16 conversion (clamp + std::lround(x*32767)).
+// Proves the callback path matches the file path: the int16 PCM delivered to
+// vv_pcm_cb, concatenated, must have the same length as the PCM samples
+// vv_capi_tts writes to a WAV for the same text/voice/seed, and each sample
+// must lie within kTol of it. Not bit-exact: vv_capi_tts decodes in 12-frame
+// pieces, the stream decodes each window as it comes, and the decoder's
+// float sums differ in their last bits between the two.
 //
 // Skips (return 77) unless VIBEVOICE_TTS_MODEL, VIBEVOICE_TOKENIZER,
 // VIBEVOICE_VOICE are all set. Gated by VIBEVOICE_TEST_LARGE in CMake.
@@ -104,17 +106,24 @@ int main() {
             stream_pcm.size(), file_pcm.size());
         return 5;
     }
+    // int16 steps, about -50 dB of full scale; measured 50 here, and up to 59
+    // (0.0018) between chunkings in test_decoder_chunked_parity.
+    const int kTol = 100;
+    int    max_diff = 0;
+    size_t worst    = 0;
     for (size_t i = 0; i < file_pcm.size(); ++i) {
-        if (stream_pcm[i] != file_pcm[i]) {
-            std::fprintf(stderr,
-                "FAIL: sample %zu differs: stream=%d file=%d\n",
-                i, stream_pcm[i], file_pcm[i]);
-            return 6;
-        }
+        const int d = std::abs(int(stream_pcm[i]) - int(file_pcm[i]));
+        if (d > max_diff) { max_diff = d; worst = i; }
+    }
+    if (max_diff > kTol) {
+        std::fprintf(stderr,
+            "FAIL: sample %zu differs by %d (> %d): stream=%d file=%d\n",
+            worst, max_diff, kTol, stream_pcm[worst], file_pcm[worst]);
+        return 6;
     }
 
-    std::printf("[capi-stream] OK: %zu int16 samples identical (callback == file)\n",
-                file_pcm.size());
+    std::printf("[capi-stream] OK: %zu int16 samples, max diff %d (callback ~ file)\n",
+                file_pcm.size(), max_diff);
     vv_capi_unload();
     return 0;
 }
