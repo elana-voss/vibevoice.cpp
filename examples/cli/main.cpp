@@ -41,11 +41,10 @@ void print_usage(const char* argv0) {
         "  --text-file <path>  read text from file\n"
         "  --out <path>        output WAV path (default: out.wav)\n"
         "  --max-frames N      cap speech frames (default 200)\n"
-        "  --steps N           DPM-Solver inference steps (default: 5 for\n"
-        "                      Realtime-0.5B, 20 for 1.5B)\n"
-        "  --cfg X             classifier-free guidance scale (default: 1.5\n"
-        "                      for Realtime-0.5B, 1.3 for 1.5B; 1.0 disables CFG)\n"
-        "  --seed N            RNG seed for noise (default random)\n"
+        "  --steps N           DPM-Solver inference steps (default 5)\n"
+        "  --cfg X             classifier-free guidance scale (default 1.5;\n"
+        "                      1.0 disables CFG)\n"
+        "  --seed N            RNG seed for noise (default 1234; 0 = random)\n"
         "  --verbose           print per-frame progress\n"
         "\n"
         "asr options:\n"
@@ -87,7 +86,7 @@ int cmd_tts(int argc, char** argv) {
     std::string text, text_file, out_path = "out.wav";
     int   max_frames = 200, steps = 0;  // steps, cfg 0: the model's default
     float cfg_scale = 0.0f;
-    uint32_t seed = 0;
+    uint32_t seed = vv::kDefaultSeed;
     bool  verbose = false;
 
     for (int i = 1; i < argc; ++i) {

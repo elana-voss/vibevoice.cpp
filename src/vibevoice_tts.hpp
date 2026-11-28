@@ -22,8 +22,7 @@
 //
 // CFG samples the positive and the negative condition side by side; the
 // voice file supplies the starting K/V caches (the negative branch's too,
-// where it has one). Defaults: 5 steps, cfg 1.5 for Realtime-0.5B,
-// 20 steps, cfg 1.3 for 1.5B.
+// where it has one). Defaults for both models: 5 steps, cfg 1.5, seed 1234.
 
 #include "acoustic_tokenizer.hpp"
 #include "diffusion_head.hpp"
@@ -148,6 +147,9 @@ bool vibevoice_voice_load(const std::string&     path,
                           const VibeVoiceModel&  model,
                           VibeVoiceVoice*        out);
 
+// The seed used when none is given: the checks of the defaults ran with it.
+constexpr uint32_t kDefaultSeed = 1234;
+
 struct VibeVoiceTTSParams {
     // realtime-0.5b conditioning: a pre-baked voice gguf wrapped in
     // VibeVoiceVoice (load with vibevoice_voice_load). Ignored when the
@@ -166,13 +168,14 @@ struct VibeVoiceTTSParams {
     std::vector<std::string> ref_audio_paths;
 
     int      max_speech_frames = 200;
-    // 0 = the model's default: Realtime-0.5B 1.5 and 5 steps, 1.5B 1.3 and 20.
+    // 0 = the default for both models: cfg 1.5, 5 steps.
     float    cfg_scale         = 0.0f;
     int      n_diffusion_steps = 0;
     // Realtime-0.5B: decode once this many new frames wait (or at the end);
     // 0 = every speech window (6 frames). vibevoice_tts_generate sets 12.
     int      min_decode_frames = 0;
-    uint32_t seed              = 0;
+    // kDefaultSeed unless set; 0 asks for a random seed.
+    uint32_t seed              = kDefaultSeed;
     bool     verbose           = false;
 };
 
@@ -210,6 +213,15 @@ std::vector<float> decode_latent_sequence(const VibeVoiceConfig&  cfg,
                                           const VibeVoiceWeights& w,
                                           const float*            latents,
                                           int                     n_frames);
+
+// The same decode in slices of at most kMaxDecodeFrames through
+// run_decoder_chunk_streaming (equal to one pass within float rounding), so a
+// whole render's latents fit the card. Returns empty on failure.
+constexpr int kMaxDecodeFrames = 18;
+std::vector<float> decode_latents(const VibeVoiceConfig&  cfg,
+                                  const VibeVoiceWeights& w,
+                                  const float*            latents,
+                                  int                     n_frames);
 
 // Streaming decode of ONE chunk of `n_frames` latent frames (same frame-major
 // layout as decode_latent_sequence). Threads `cache` through every decoder

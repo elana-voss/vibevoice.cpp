@@ -57,6 +57,17 @@ int main() {
         std::fprintf(stderr, "FAIL: lm_head is not the token embedding\n");
         return 6;
     }
-    std::printf("ok: %zu names, no BF16\n", mm.loader.tensor_names().size());
+    // A 40 s render's latents (300 frames) decode to its full length: in one
+    // graph the decoder asked the card for 68 GiB.
+    const int n = 300;
+    std::vector<float> lat(static_cast<size_t>(n) * c.latent, 0.1f);
+    const std::vector<float> audio = vv::decode_latents(c, mm.w, lat.data(), n);
+    if (audio.size() != static_cast<size_t>(n) * 3200) {
+        std::fprintf(stderr, "FAIL: %d frames decoded to %zu samples, want %d\n", n,
+                     audio.size(), n * 3200);
+        return 7;
+    }
+    std::printf("ok: %zu names, no BF16, %d frames -> %zu samples\n",
+                mm.loader.tensor_names().size(), n, audio.size());
     return 0;
 }

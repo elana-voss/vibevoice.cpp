@@ -58,9 +58,9 @@ int vv_capi_load(const char* tts_model_path,
 // "Speaker N:" line per turn (passed through verbatim).
 //
 // `voice_path` may be NULL if already supplied to vv_capi_load.
-// n_diffusion_steps == 0 and cfg_scale == 0 -> the model's default
-// (Realtime-0.5B 5 steps, cfg 1.5; 1.5B 20 steps, cfg 1.3; cfg 1.0
-// disables CFG), max_speech_frames == 0 -> 200, seed == 0 -> random.
+// n_diffusion_steps == 0 and cfg_scale == 0 -> the default for both models
+// (5 steps, cfg 1.5; cfg 1.0 disables CFG), max_speech_frames == 0 -> 200,
+// seed == 0 -> 1234 (the default; a caller wanting a random seed passes one).
 int vv_capi_tts(const char*        text,
                 const char*        voice_path,
                 const char* const* ref_audio_paths,
@@ -81,7 +81,7 @@ int vv_capi_tts(const char*        text,
 //   text              - sentence or speaker-tagged dialog (see vv_capi_tts).
 //   voice_path        - voice gguf; may be NULL if supplied to vv_capi_load.
 //   n_diffusion_steps - 0 → 5. cfg_scale 0 → 1.5. max_speech_frames 0 → 200.
-//   seed              - 0 → random.
+//   seed              - 0 → 1234.
 //   on_pcm            - called per window; return non-zero to abort cleanly.
 //   user              - opaque pointer forwarded to on_pcm.
 //

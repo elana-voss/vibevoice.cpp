@@ -445,9 +445,9 @@ int tts_15b_generate(VibeVoiceModel*            model,
         for (size_t i = 0; i < all_latents.size(); ++i) {
             scaled[i] = all_latents[i] / cfg.speech_scaling - cfg.speech_bias;
         }
-        // `scaled` is per-frame [latent] (frame-major); decode_latent_sequence
-        // applies the ggml-order packing internally.
-        *samples = decode_latent_sequence(cfg, w, scaled.data(), n_frames);
+        // `scaled` is per-frame [latent] (frame-major); decode_latents
+        // decodes it in slices (one graph for a whole render outgrows the card).
+        *samples = decode_latents(cfg, w, scaled.data(), n_frames);
     }
     if (p.verbose) std::fprintf(stderr,
         "[tts_15b] %d frames -> %zu samples\n", n_frames, samples->size());

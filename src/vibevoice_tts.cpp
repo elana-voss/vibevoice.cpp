@@ -308,6 +308,24 @@ std::vector<float> decode_latent_sequence(const VibeVoiceConfig&  cfg,
     return samples;
 }
 
+std::vector<float> decode_latents(const VibeVoiceConfig&  cfg,
+                                  const VibeVoiceWeights& w,
+                                  const float*            latents,
+                                  int                     n_frames) {
+    std::vector<float> audio;
+    StreamingCache cache;
+    for (int done = 0; done < n_frames;) {
+        const int n = std::min(kMaxDecodeFrames, n_frames - done);
+        std::vector<float> piece;
+        if (!run_decoder_chunk_streaming(cfg, w, latents + static_cast<size_t>(done) * cfg.latent,
+                                         n, cache, done == 0, done + n == n_frames, &piece))
+            return {};
+        audio.insert(audio.end(), piece.begin(), piece.end());
+        done += n;
+    }
+    return audio;
+}
+
 // One streaming chunk: builds the decoder graph against `cache`, runs it,
 // and pulls each conv's "next view" (its input tail) into the cache for the
 // next call. `scaled_latents` is this chunk's per-frame [latent] latents
@@ -390,15 +408,16 @@ bool run_decoder_chunk_streaming(const VibeVoiceConfig&  cfg,
 }
 
 namespace {
-// Steps and cfg 0 take the model's default: Realtime-0.5B 5 steps at cfg 1.5
-// (as Microsoft's realtime demo; 20 steps garbled numbers on small cfg
-// changes), 1.5B 20 steps at cfg 1.3 (not measured here, upstream's values).
+// Steps and cfg 0 take the default, 5 steps at cfg 1.5 for both models
+// (Realtime-0.5B as Microsoft's realtime demo, 20 steps garbled numbers on
+// small cfg changes; 1.5B read the numbers at least as often at 5/1.5 as at
+// upstream's 20/1.3).
 VibeVoiceTTSParams with_model_defaults(const VibeVoiceModel& m,
                                        const VibeVoiceTTSParams& p) {
-    const bool is_15b = (m.variant == "1.5b");
+    (void)m;  // one default for both variants
     VibeVoiceTTSParams r = p;
-    if (r.n_diffusion_steps <= 0) r.n_diffusion_steps = is_15b ? 20 : 5;
-    if (r.cfg_scale <= 0.0f)      r.cfg_scale         = is_15b ? 1.3f : 1.5f;
+    if (r.n_diffusion_steps <= 0) r.n_diffusion_steps = 5;
+    if (r.cfg_scale <= 0.0f)      r.cfg_scale         = 1.5f;
     return r;
 }
 }
@@ -732,11 +751,10 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
         const bool run_ends = finished || (total_frames >= p.max_speech_frames);
         // The decoder fails on a piece of 24 frames (and N = 19..23 waits for
         // 24, since frames arrive 6 per window), so waiting frames are decoded
-        // in slices of at most kMaxDecode.
-        constexpr int kMaxDecode = 18;
+        // in slices of at most kMaxDecodeFrames.
         while (new_frames > 0 && decoded_frames < total_frames &&
                (run_ends || new_frames >= min_decode)) {
-            const int n_slice = std::min(kMaxDecode, total_frames - decoded_frames);
+            const int n_slice = std::min(kMaxDecodeFrames, total_frames - decoded_frames);
             const size_t base = static_cast<size_t>(decoded_frames) * cfg.latent;
             // scaled = latent / speech_scaling - speech_bias  (mlx-audio order);
             // identical scaling to the former single-shot path, applied per
