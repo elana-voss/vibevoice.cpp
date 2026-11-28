@@ -234,6 +234,7 @@ bool pre_frame(const DiffusionHeadWeights& w, const DiffusionHeadConfig& cfg,
     p.mem_size = ggml_tensor_overhead() * 256 + ggml_graph_overhead();
     p.no_alloc = true;
     ggml_context* ctx = ggml_init(p);
+    if (!ctx) return false;
     ggml_cgraph* gf = ggml_new_graph(ctx);
     head_pre_build(ctx, gf, g_pre.cond, g_pre.temb, w, cfg, g_pre.pre);
     const bool ok = vv::compute_graph(gf);
