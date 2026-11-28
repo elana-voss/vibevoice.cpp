@@ -1,5 +1,5 @@
-// Smoke test that the real-weight gguf produced by
-// scripts/convert_vibevoice_to_gguf.py loads cleanly and contains every
+// Smoke test that the real-weight gguf (huggingface.co/mudler/vibevoice.cpp-models)
+// loads cleanly and contains every
 // tensor our orchestrator will need.
 //
 // Skips (return 77) if the gguf is missing.
@@ -43,7 +43,7 @@ int main() {
 
     FILE* f = std::fopen(p.c_str(), "rb");
     if (!f) {
-        std::fprintf(stderr, "skip: missing %s (run scripts/convert_vibevoice_to_gguf.py)\n",
+        std::fprintf(stderr, "skip: missing %s (models: huggingface.co/mudler/vibevoice.cpp-models)\n",
                      p.c_str());
         return 77;
     }

@@ -1,10 +1,10 @@
 // Tokenizer parity test.
 //
 // Loads:
-//   ${VV_FIXTURES_DIR}/tokenizer.gguf            — produced by
-//                                                  scripts/convert_tokenizer.py
-//   ${VV_FIXTURES_DIR}/tokenizer_reference.jsonl — produced by
-//                                                  tests/dump_tokenizer_reference.py
+//   ${VV_FIXTURES_DIR}/tokenizer.gguf            — copied from
+//                                                  huggingface.co/mudler/vibevoice.cpp-models
+//   ${VV_FIXTURES_DIR}/tokenizer_reference.jsonl — reference ids of the
+//                                                  HF Qwen2 tokenizer (in the repo)
 // and asserts our C++ tokenizer reproduces every reference id stream exactly.
 //
 // The test is skipped (returns 77, ctest "skip" code) if either file is
@@ -115,8 +115,7 @@ int main() {
                      "test_tokenizer: skipping — missing fixtures.\n"
                      "  expected: %s\n"
                      "  expected: %s\n"
-                     "  run scripts/convert_tokenizer.py and "
-                     "tests/dump_tokenizer_reference.py to generate them.\n",
+                     "  copy tokenizer.gguf from huggingface.co/mudler/vibevoice.cpp-models.\n",
                      gguf.c_str(), jsonl.c_str());
         return 77;  // ctest skip
     }

@@ -74,20 +74,12 @@ jobs:
       - name: Download quantized models from Hugging Face
         run: |
           set -e
-          python3 -m pip install --quiet huggingface_hub
           mkdir -p models
-          python3 - <<'PY'
-          from huggingface_hub import hf_hub_download
-          repo = "mudler/vibevoice.cpp-models"
-          for fname in [
-              "vibevoice-realtime-0.5B-q8_0.gguf",
-              "vibevoice-asr-q8_0.gguf",
-              "voice-en-Carter_man.gguf",
-              "tokenizer.gguf",
-          ]:
-              p = hf_hub_download(repo, fname, local_dir="models")
-              print("downloaded", p)
-          PY
+          base=https://huggingface.co/mudler/vibevoice.cpp-models/resolve/main
+          for f in vibevoice-realtime-0.5B-q8_0.gguf vibevoice-asr-q8_0.gguf \
+                   voice-en-Carter_man.gguf tokenizer.gguf; do
+            curl -fsSL -o "models/$f" "$base/$f"
+          done
 
       - name: Run end-to-end tests (closed-loop + long-form ASR + capi + parity)
         env:

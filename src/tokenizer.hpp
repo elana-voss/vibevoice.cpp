@@ -3,8 +3,7 @@
 
 // Qwen2 byte-level BPE tokenizer.
 //
-// Loads vocab + merges from a `tokenizer.gguf` produced by
-// scripts/convert_tokenizer.py.
+// Loads vocab + merges from a `tokenizer.gguf` (huggingface.co/mudler/vibevoice.cpp-models).
 //
 // Pre-tokenizer is a hand-written approximation of the Qwen2 regex:
 //   (?i:'s|'t|'re|'ve|'m|'ll|'d)

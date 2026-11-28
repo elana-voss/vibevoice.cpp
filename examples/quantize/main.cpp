@@ -5,14 +5,13 @@
 // target ggml_type via ggml_quantize_chunk, leaves everything else as
 // the source dtype, and writes a new gguf.
 //
-// Why selective quantization (mirrors scripts/quantize_gguf.py):
+// Why selective quantization:
 //   ggml_mul_mat handles quantized weights natively; our conv1d wrapper
 //   inline-casts kernels to fp16 (it doesn't dequantize on the fly), so
 //   quantizing those would silently produce wrong outputs.
 //
-// Why this in addition to the python script: gguf-py only implements
-// Q4_0 / Q5_0 / Q8_0 / BF16 in pure python. K-quants (Q4_K, Q5_K, Q6_K)
-// need libggml linkage — that's what this tool provides.
+// K-quants (Q4_K, Q5_K, Q6_K) need libggml linkage — that's what this
+// tool provides.
 //
 // Usage:
 //   vibevoice-quantize --src in.gguf --out out.gguf --type q4_k_m

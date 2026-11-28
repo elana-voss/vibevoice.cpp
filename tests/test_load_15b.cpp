@@ -1,5 +1,4 @@
-// Smoke test that the gguf produced by convert_vibevoice_to_gguf.py
-// for `microsoft/VibeVoice-1.5B` loads cleanly and exposes the tensor
+// Smoke test that the gguf of `microsoft/VibeVoice-1.5B` loads cleanly and exposes the tensor
 // families that the upcoming 1.5B TTS path will consume.
 //
 // Skips with rc=77 when VIBEVOICE_TTS_15B_MODEL is missing.
@@ -30,8 +29,7 @@ int main() {
     if (!file_ok(path)) {
         std::fprintf(stderr,
             "skip: set VIBEVOICE_TTS_15B_MODEL to a 1.5B gguf "
-            "(produced by scripts/convert_vibevoice_to_gguf.py from "
-            "microsoft/VibeVoice-1.5B safetensors).\n");
+            "(huggingface.co/mudler/vibevoice.cpp-models).\n");
         return 77;
     }
 

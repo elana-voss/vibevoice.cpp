@@ -3,8 +3,8 @@
 
 // VibeVoice realtime-TTS orchestrator.
 //
-// Loads everything from a single .gguf produced by
-// scripts/convert_vibevoice_to_gguf.py and exposes a `generate(text)` call
+// Loads everything from a single model .gguf (huggingface.co/mudler/vibevoice.cpp-models)
+// and exposes a `generate(text)` call
 // that returns 24 kHz mono audio.
 //
 // Architecture (mirrors microsoft/VibeVoice-Realtime-0.5B):
@@ -120,7 +120,7 @@ struct VibeVoiceModel {
 bool vibevoice_load(const std::string& gguf_path, VibeVoiceModel* out);
 
 // A pre-baked voice prompt (system prompt + voice audio prefix) loaded from
-// `convert_voice_to_gguf.py` output. Without this the orchestrator runs
+// voice .gguf (huggingface.co/mudler/vibevoice.cpp-models). Without this the orchestrator runs
 // without speaker context and produces low-amplitude/incoherent audio.
 struct VibeVoiceVoice {
     int                  seq_lm  = 0;

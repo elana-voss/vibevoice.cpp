@@ -55,7 +55,7 @@ struct Qwen2LayerWeights {
 
 // Load layer weights from a gguf using a name prefix (e.g. "" or "blk.0.").
 // Tensor names expected: prefix + "weight.attn_norm", "weight.attn_q",
-// "weight.attn_q_bias", … (as produced by tests/dump_qwen2_reference.py).
+// "weight.attn_q_bias", ….
 bool qwen2_load_layer(const ModelLoader& m,
                       const std::string& prefix,
                       Qwen2LayerWeights* out);

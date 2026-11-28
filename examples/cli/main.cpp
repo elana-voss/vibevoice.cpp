@@ -176,8 +176,8 @@ int cmd_tts(int argc, char** argv) {
         } else {
             std::fprintf(stderr,
                          "tts: WARNING — no --voice specified; output will be "
-                         "low-amplitude / incoherent. Convert one with "
-                         "scripts/convert_voice_to_gguf.py.\n");
+                         "low-amplitude / incoherent. Voice ggufs are at "
+                         "huggingface.co/mudler/vibevoice.cpp-models.\n");
         }
     }
 
