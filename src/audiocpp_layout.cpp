@@ -255,6 +255,7 @@ void settings_from_config(const json& cfg, ForeignLayout* out) {
     out->i32["vibevoice.vocab_size"]   = dec.at("vocab_size").get<int>();
     out->f32["vibevoice.rope_theta"]   = dec.at("rope_theta").get<float>();
     out->f32["vibevoice.rms_norm_eps"] = dec.at("rms_norm_eps").get<float>();
+    out->i32["vibevoice.max_position_embeddings"] = dec.at("max_position_embeddings").get<int>();
 
     out->i32["vibevoice.acoustic.vae_dim"] = ac.at("vae_dim").get<int>();
     out->i32_arr["vibevoice.acoustic.encoder_ratios"] = ac.at("encoder_ratios").get<std::vector<int32_t>>();

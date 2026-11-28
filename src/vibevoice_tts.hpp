@@ -49,6 +49,8 @@ struct VibeVoiceConfig {
     int     vocab_size    = 0;
     float   rope_theta    = 1.0e6f;
     float   rms_norm_eps  = 1.0e-6f;
+    // The positions the LM was trained for; bounds the speech length.
+    int     max_position  = 0;
     // Diffusion head
     int     latent        = 64;
     int     head_layers   = 4;
@@ -150,6 +152,18 @@ bool vibevoice_voice_load(const std::string&     path,
 // The seed used when none is given: the checks of the defaults ran with it.
 constexpr uint32_t kDefaultSeed = 1234;
 
+// The most speech frames a render may take, a stop for one whose
+// end-of-speech never comes, by the model's own rule:
+//   realtime-0.5b: max_position - prompt_len (Microsoft's
+//     modeling_vibevoice_streaming_inference.py, generate()), prompt_len the
+//     voice prefix plus the text tokens, so no position past the model's;
+//   1.5b: min(max_position - prompt_len, 2.0 x prompt_len) (audio.cpp's
+//     generator.cpp, max_generation_steps; Microsoft's own 1.5B inference
+//     file is no longer published).
+// asked > 0 overrides the rule, but never past max_position - prompt_len.
+int speech_frame_limit(const std::string& variant, int max_position,
+                       int prompt_len, int asked);
+
 struct VibeVoiceTTSParams {
     // realtime-0.5b conditioning: a pre-baked voice gguf wrapped in
     // VibeVoiceVoice (load with vibevoice_voice_load). Ignored when the
@@ -167,7 +181,8 @@ struct VibeVoiceTTSParams {
     // `Speaker 1: ...` lines (auto-wrapped as Speaker 0 if it doesn't).
     std::vector<std::string> ref_audio_paths;
 
-    int      max_speech_frames = 200;
+    // 0: the model's own limit (speech_frame_limit); > 0 overrides it.
+    int      max_speech_frames = 0;
     // 0 = the default for both models: cfg 1.5, 5 steps.
     float    cfg_scale         = 0.0f;
     int      n_diffusion_steps = 0;

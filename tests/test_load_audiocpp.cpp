@@ -34,7 +34,8 @@ int main() {
                 c.n_kv_heads, c.head_dim, static_cast<double>(c.speech_scaling),
                 static_cast<double>(c.speech_bias));
     if (mm.variant != "1.5b" || c.hidden != 1536 || c.n_layers_lm != 28 ||
-        c.n_layers_tlm != 0 || c.n_heads != 12 || c.n_kv_heads != 2 || c.head_dim != 128) {
+        c.n_layers_tlm != 0 || c.n_heads != 12 || c.n_kv_heads != 2 || c.head_dim != 128 ||
+        c.max_position != 65536) {
         std::fprintf(stderr, "FAIL: settings not those of the 1.5B config.json\n");
         return 2;
     }

@@ -40,7 +40,8 @@ void print_usage(const char* argv0) {
         "  --text <string>     input text\n"
         "  --text-file <path>  read text from file\n"
         "  --out <path>        output WAV path (default: out.wav)\n"
-        "  --max-frames N      cap speech frames (default 200)\n"
+        "  --max-frames N      stop a render after N speech frames (default: the\n"
+        "                      model's own limit; 1.5B: twice the prompt)\n"
         "  --steps N           DPM-Solver inference steps (default 5)\n"
         "  --cfg X             classifier-free guidance scale (default 1.5;\n"
         "                      1.0 disables CFG)\n"
@@ -84,7 +85,7 @@ int cmd_tts(int argc, char** argv) {
     std::string model_path, tok_path, voice_path;
     std::vector<std::string> ref_audio;
     std::string text, text_file, out_path = "out.wav";
-    int   max_frames = 200, steps = 0;  // steps, cfg 0: the model's default
+    int   max_frames = 0, steps = 0;  // 0: the model's limit, its default steps and cfg
     float cfg_scale = 0.0f;
     uint32_t seed = vv::kDefaultSeed;
     bool  verbose = false;

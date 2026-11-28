@@ -422,6 +422,17 @@ VibeVoiceTTSParams with_model_defaults(const VibeVoiceModel& m,
 }
 }
 
+int speech_frame_limit(const std::string& variant, int max_position,
+                       int prompt_len, int asked) {
+    const int by_position = std::max(0, max_position - prompt_len);
+    if (asked > 0) return std::min(asked, by_position);
+    if (variant == "1.5b") {
+        const int by_ratio = static_cast<int>(2.0f * static_cast<float>(prompt_len));
+        return std::min(by_position, by_ratio);
+    }
+    return by_position;
+}
+
 int vibevoice_tts_generate(VibeVoiceModel*           model,
                            const std::string&        text,
                            const VibeVoiceTTSParams& p_in,
@@ -542,12 +553,21 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
     // Resident K/V caches. lm and tlm grow with text + (tlm only) speech
     // frames. neg_tlm starts at the negative voice's seq_neg_tlm and
     // grows by the same speech-frame count as tlm. We size for the
-    // pessimistic upper bound: voice prefix + n_text + max_speech_frames.
+    // pessimistic upper bound: voice prefix + n_text + max_frames, at most
+    // the model's positions (about 170 MB of F16 K/V at 8192).
+    const int max_frames = speech_frame_limit(
+        model->variant, cfg.max_position,
+        (p.voice ? p.voice->seq_tlm : 0) + n_text, p.max_speech_frames);
+    if (max_frames <= 0) {
+        VV_LOG_ERROR("tts: the voice prompt and text fill the model's %d positions",
+                     cfg.max_position);
+        return -5;
+    }
     const int hd   = cfg.head_dim;
     const int n_kv = cfg.n_kv_heads;
     const int max_lm_seq      = (p.voice ? p.voice->seq_lm     : 0) + n_text                       + 32;
-    const int max_tlm_seq     = (p.voice ? p.voice->seq_tlm    : 0) + n_text + p.max_speech_frames + 32;
-    const int max_neg_tlm_seq = (use_cfg ? p.voice->seq_neg_tlm : 0)         + p.max_speech_frames + 32;
+    const int max_tlm_seq     = (p.voice ? p.voice->seq_tlm    : 0) + n_text + max_frames + 32;
+    const int max_neg_tlm_seq = (use_cfg ? p.voice->seq_neg_tlm : 0)         + max_frames + 32;
 
     // The cache is F16 where flash attention (run_qwen2_stack's own test)
     // reads K/V as F16 anyway; F32 otherwise.
@@ -624,7 +644,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
     std::normal_distribution<float> norm(0.0f, 1.0f);
 
     std::vector<float> all_latents;
-    all_latents.reserve(static_cast<size_t>(p.max_speech_frames) * cfg.latent);
+    all_latents.reserve(static_cast<size_t>(max_frames) * cfg.latent);
 
     // Shared decoder streaming state: each completed speech window is decoded
     // through this cache so concatenating the emitted chunks is bit-exact vs a
@@ -637,7 +657,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
     bool finished = false;
     int  total_frames = 0;
 
-    while (!finished && total_frames < p.max_speech_frames) {
+    while (!finished && total_frames < max_frames) {
         // ---- text window (up to 5 tokens) ----
         if (text_pos < n_text) {
             const int win = std::min(kTextWindow, n_text - text_pos);
@@ -670,7 +690,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
         }
 
         // ---- speech window (up to 6 frames or until EOS) ----
-        const int sp_budget = std::min(kSpeechWindow, p.max_speech_frames - total_frames);
+        const int sp_budget = std::min(kSpeechWindow, max_frames - total_frames);
         for (int sp = 0; sp < sp_budget; ++sp) {
             const int frame = total_frames;
         // 5a. Sample one speech latent from the diffusion head.
@@ -748,7 +768,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
         // p.min_decode_frames = N decodes only once N new frames are waiting
         // (or at the end); 0 = every speech window.
         const int min_decode = p.min_decode_frames;
-        const bool run_ends = finished || (total_frames >= p.max_speech_frames);
+        const bool run_ends = finished || (total_frames >= max_frames);
         // The decoder fails on a piece of 24 frames (and N = 19..23 waits for
         // 24, since frames arrive 6 per window), so waiting frames are decoded
         // in slices of at most kMaxDecodeFrames.

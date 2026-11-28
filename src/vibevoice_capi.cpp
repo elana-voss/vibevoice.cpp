@@ -138,7 +138,7 @@ int vv_capi_tts(const char*        text,
     vv::VibeVoiceTTSParams p;
     p.cfg_scale          = cfg_scale;          // 0 -> model default
     p.n_diffusion_steps  = n_diffusion_steps;  // 0 -> model default
-    p.max_speech_frames  = max_speech_frames > 0 ? max_speech_frames : 200;
+    p.max_speech_frames  = max_speech_frames;  // <= 0: the model's limit
     p.seed               = seed ? seed : vv::kDefaultSeed;
     p.verbose            = false;
 
@@ -210,7 +210,7 @@ int vv_capi_tts_stream(const char* text,
     vv::VibeVoiceTTSParams p;
     p.cfg_scale          = cfg_scale;          // 0 -> model default
     p.n_diffusion_steps  = n_diffusion_steps;  // 0 -> model default
-    p.max_speech_frames  = max_speech_frames > 0 ? max_speech_frames : 200;
+    p.max_speech_frames  = max_speech_frames;  // <= 0: the model's limit
     p.seed               = seed ? seed : vv::kDefaultSeed;
     p.verbose            = false;
 

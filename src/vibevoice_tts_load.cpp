@@ -80,6 +80,9 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
     c.vocab_size   = m.get_i32 ("vibevoice.vocab_size");
     c.rope_theta   = m.get_f32 ("vibevoice.rope_theta",   1.0e6f);
     c.rms_norm_eps = m.get_f32 ("vibevoice.rms_norm_eps", 1.0e-6f);
+    // Our own files lack the key: the decoder_config of Microsoft's
+    // config.json per model (Realtime 0.5B 8192, 1.5B 65536).
+    c.max_position = m.get_i32 ("vibevoice.max_position_embeddings", is_15b ? 65536 : 8192);
     c.latent       = m.get_i32 ("vibevoice.diffusion.latent",      64);
     c.head_layers  = m.get_i32 ("vibevoice.diffusion.head_layers",  4);
     c.ffn_ratio    = m.get_f32 ("vibevoice.diffusion.ffn_ratio",  3.0f);

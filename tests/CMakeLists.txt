@@ -26,6 +26,7 @@ endfunction()
 # proves the test machinery is wired up.
 vv_add_test(test_smoke)
 vv_add_test(test_audio_io)
+vv_add_test(test_frame_limit)
 vv_add_test(test_tokenizer)
 vv_add_test(test_sconvt_streaming)
 vv_add_test(test_load_realtime)

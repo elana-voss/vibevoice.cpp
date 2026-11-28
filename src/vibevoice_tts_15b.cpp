@@ -272,7 +272,13 @@ int tts_15b_generate(VibeVoiceModel*            model,
     }
 
     // ---- 6. resident KV cache + LM prefill ----
-    const int max_seq = N + p.max_speech_frames + 32;
+    const int max_frames = speech_frame_limit(model->variant, cfg.max_position, N,
+                                              p.max_speech_frames);
+    if (max_frames <= 0) {
+        VV_LOG_ERROR("tts_15b: the prompt fills the model's %d positions", cfg.max_position);
+        return -10;
+    }
+    const int max_seq = N + max_frames + 32;
     ResidentKV kv_lm;
     if (!kv_lm.init(cfg.n_layers_lm, cfg.head_dim, cfg.n_kv_heads, max_seq)) {
         VV_LOG_ERROR("tts_15b: resident KV init failed");
@@ -368,12 +374,12 @@ int tts_15b_generate(VibeVoiceModel*            model,
     std::normal_distribution<float> norm(0.0f, 1.0f);
 
     std::vector<float> all_latents;
-    all_latents.reserve(static_cast<size_t>(p.max_speech_frames) * cfg.latent);
+    all_latents.reserve(static_cast<size_t>(max_frames) * cfg.latent);
 
     int  total_frames = 0;
     bool finished     = false;
 
-    while (!finished && total_frames < p.max_speech_frames) {
+    while (!finished && total_frames < max_frames) {
         // 7a. sample one speech latent via DPM-Solver, optionally with CFG.
         std::vector<float> z(cfg.latent);
         for (auto& v : z) v = norm(rng);
