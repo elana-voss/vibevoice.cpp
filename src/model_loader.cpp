@@ -1,4 +1,9 @@
+// The gguf reader behind every component. A file audio.cpp wrote is read
+// through audiocpp_layout (its names and settings shown as ours), and BF16
+// tensors, which no op here takes, are converted while they load: small ones
+// to F32, the rest to F16.
 #include "model_loader.hpp"
+#include "audiocpp_layout.hpp"
 #include "backend.hpp"
 #include "common.hpp"
 
@@ -48,8 +53,19 @@ bool ModelLoader::load(const std::string& path) {
         return false;
     }
 
+    ForeignLayout layout;
+    const LayoutKind kind = read_audiocpp_layout(gguf_, &layout);
+    if (kind == LayoutKind::Error) return false;
+    if (kind == LayoutKind::AudioCpp) {
+        over_i32_ = std::move(layout.i32);
+        over_f32_ = std::move(layout.f32);
+        over_str_ = std::move(layout.str);
+        over_arr_ = std::move(layout.i32_arr);
+    }
+
     const int64_t n = gguf_get_n_tensors(gguf_);
     tensor_names_.reserve(static_cast<size_t>(n));
+    std::vector<bool> from_bf16(static_cast<size_t>(n), false);
     for (int64_t i = 0; i < n; ++i) {
         const char* name = gguf_get_tensor_name(gguf_, i);
         if (!name) continue;
@@ -58,8 +74,22 @@ bool ModelLoader::load(const std::string& path) {
             VV_LOG_WARN("ModelLoader: tensor %s present in gguf header but missing from ctx", name);
             continue;
         }
-        tensor_names_.emplace_back(name);
-        tensor_by_name_.emplace(name, t);
+        if (t->type == GGML_TYPE_BF16) {
+            retype(t, ggml_nelements(t) <= kSmallElems ? GGML_TYPE_F32 : GGML_TYPE_F16);
+            from_bf16[i] = true;
+        }
+        const std::string ours = kind == LayoutKind::AudioCpp ? layout.names[i] : name;
+        if (ours.empty()) continue;
+        tensor_names_.push_back(ours);
+        tensor_by_name_.emplace(ours, t);
+    }
+    // A tied weight is a second name for the tensor, not a copy.
+    for (const auto& a : layout.aliases) {
+        auto it = tensor_by_name_.find(a.second);
+        if (it != tensor_by_name_.end() && !tensor_by_name_.count(a.first)) {
+            tensor_by_name_.emplace(a.first, it->second);
+            tensor_names_.push_back(a.first);
+        }
     }
 
     // Allocate every tensor in ctx_ on the active backend's buffer. After
@@ -92,6 +122,8 @@ bool ModelLoader::load(const std::string& path) {
     }
     const size_t data_off = gguf_get_data_offset(gguf_);
     std::vector<uint8_t> stage;
+    std::vector<float>   wide;
+    std::vector<uint8_t> narrow;
     for (int64_t i = 0; i < n; ++i) {
         const char* name = gguf_get_tensor_name(gguf_, i);
         if (!name) continue;
@@ -107,7 +139,20 @@ bool ModelLoader::load(const std::string& path) {
             std::fclose(fp);
             return false;
         }
-        ggml_backend_tensor_set(t, stage.data(), 0, sz);
+        if (!from_bf16[i]) {
+            ggml_backend_tensor_set(t, stage.data(), 0, sz);
+            continue;
+        }
+        const int64_t ne = ggml_nelements(t);
+        wide.resize(static_cast<size_t>(ne));
+        ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t*>(stage.data()), wide.data(), ne);
+        if (t->type == GGML_TYPE_F32) {
+            ggml_backend_tensor_set(t, wide.data(), 0, ggml_nbytes(t));
+        } else {
+            narrow.resize(ggml_nbytes(t));
+            ggml_fp32_to_fp16_row(wide.data(), reinterpret_cast<ggml_fp16_t*>(narrow.data()), ne);
+            ggml_backend_tensor_set(t, narrow.data(), 0, ggml_nbytes(t));
+        }
     }
     std::fclose(fp);
 
@@ -117,6 +162,14 @@ bool ModelLoader::load(const std::string& path) {
                 static_cast<long long>(gguf_get_n_kv(gguf_)),
                 vv::backend_name());
     return true;
+}
+
+void ModelLoader::retype(struct ggml_tensor* t, enum ggml_type type) {
+    // Only before the backend buffer exists: the tensor has no data yet.
+    t->type  = type;
+    t->nb[0] = ggml_type_size(type);
+    t->nb[1] = t->nb[0] * (t->ne[0] / ggml_blck_size(type));
+    for (int d = 2; d < GGML_MAX_DIMS; ++d) t->nb[d] = t->nb[d - 1] * t->ne[d - 1];
 }
 
 struct ggml_tensor* ModelLoader::tensor(const std::string& name) const {
@@ -207,6 +260,7 @@ int64_t find_key(struct gguf_context* g, const std::string& key) {
 }  // namespace
 
 int32_t ModelLoader::get_i32(const std::string& key, int32_t def) const {
+    if (auto it = over_i32_.find(key); it != over_i32_.end()) return it->second;
     if (!gguf_) return def;
     int64_t k = find_key(gguf_, key);
     if (k < 0) return def;
@@ -217,6 +271,7 @@ int32_t ModelLoader::get_i32(const std::string& key, int32_t def) const {
 }
 
 int64_t ModelLoader::get_i64(const std::string& key, int64_t def) const {
+    if (auto it = over_i32_.find(key); it != over_i32_.end()) return it->second;
     if (!gguf_) return def;
     int64_t k = find_key(gguf_, key);
     if (k < 0) return def;
@@ -233,6 +288,7 @@ uint32_t ModelLoader::get_u32(const std::string& key, uint32_t def) const {
 }
 
 float ModelLoader::get_f32(const std::string& key, float def) const {
+    if (auto it = over_f32_.find(key); it != over_f32_.end()) return it->second;
     if (!gguf_) return def;
     int64_t k = find_key(gguf_, key);
     if (k < 0) return def;
@@ -251,6 +307,7 @@ bool ModelLoader::get_bool(const std::string& key, bool def) const {
 }
 
 std::string ModelLoader::get_str(const std::string& key, const std::string& def) const {
+    if (auto it = over_str_.find(key); it != over_str_.end()) return it->second;
     if (!gguf_) return def;
     int64_t k = find_key(gguf_, key);
     if (k < 0) return def;
@@ -260,6 +317,7 @@ std::string ModelLoader::get_str(const std::string& key, const std::string& def)
 }
 
 std::vector<int32_t> ModelLoader::get_i32_array(const std::string& key) const {
+    if (auto it = over_arr_.find(key); it != over_arr_.end()) return it->second;
     std::vector<int32_t> out;
     if (!gguf_) return out;
     int64_t k = find_key(gguf_, key);

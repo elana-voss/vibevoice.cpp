@@ -57,6 +57,7 @@ set(VIBEVOICE_SOURCES
     src/vibevoice_capi.cpp
     src/audio_io.cpp
     src/model_loader.cpp
+    src/audiocpp_layout.cpp
     src/tokenizer.cpp
     src/qwen2.cpp
     src/conv1d.cpp
@@ -92,6 +93,18 @@ target_include_directories(vibevoice
 )
 
 target_link_libraries(vibevoice PUBLIC ggml)
+
+# nlohmann/json (MIT) reads the config.json embedded in audio.cpp's model
+# files. Fetched at configure time; VV_NLOHMANN_JSON_URL may name a local copy.
+include(FetchContent)
+set(VV_NLOHMANN_JSON_URL
+    "https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz"
+    CACHE STRING "nlohmann/json 3.12.0 release archive")
+FetchContent_Declare(nlohmann_json
+    URL      ${VV_NLOHMANN_JSON_URL}
+    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa)
+FetchContent_MakeAvailable(nlohmann_json)
+target_link_libraries(vibevoice PRIVATE nlohmann_json::nlohmann_json)
 
 # When a ggml backend (CUDA / Metal / Vulkan / hipBLAS / blas) is enabled,
 # explicitly link its target so the static library carries the symbols

@@ -1,5 +1,6 @@
 // Loading a VibeVoice GGUF (Realtime-0.5B or 1.5B) and a Realtime voice
-// file (its cached K/V and last hidden states). Split from vibevoice_tts.cpp,
+// file (its cached K/V and last hidden states); our files and audio.cpp's
+// alike (ModelLoader translates the latter). Split from vibevoice_tts.cpp,
 // which runs the generation.
 #include "vibevoice_tts.hpp"
 #include "backend.hpp"
@@ -239,6 +240,11 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
             ggml_fp16_t h = 0;
             ggml_backend_tensor_get(t, &h, 0, sizeof(ggml_fp16_t));
             return ggml_fp16_to_fp32(h);
+        }
+        if (t->type == GGML_TYPE_BF16) {
+            ggml_bf16_t h {};
+            ggml_backend_tensor_get(t, &h, 0, sizeof(ggml_bf16_t));
+            return ggml_bf16_to_fp32(h);
         }
         return 0.0f;
     };

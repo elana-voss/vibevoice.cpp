@@ -30,6 +30,7 @@ vv_add_test(test_tokenizer)
 vv_add_test(test_sconvt_streaming)
 vv_add_test(test_load_realtime)
 vv_add_test(test_load_15b)
+vv_add_test(test_load_audiocpp)
 vv_add_test(test_e2e_tts)
 vv_add_test(test_e2e_asr)
 # Closed-loop TTS→ASR roundtrip. Requires both model gguf files (~16 GB),

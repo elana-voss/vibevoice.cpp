@@ -4,6 +4,9 @@
 // Lightweight gguf reader. Wraps ggml's gguf_* API with a name→tensor map
 // and typed metadata accessors. Used by every component that needs to load
 // weights (tokenizer, qwen2, acoustic_tokenizer, diffusion_head, ...).
+// Reads our own files and audio.cpp's VibeVoice files alike (the latter's
+// names and settings translated by audiocpp_layout); BF16 tensors arrive as
+// F32 (small) or F16.
 
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
@@ -40,7 +43,8 @@ public:
     // the gguf was written in fp16. Large matmul weights stay fp16.
     //
     // `max_elems` is the size threshold (in scalar element count) for promotion.
-    void promote_small_f16_to_f32(size_t max_elems = 65536);
+    static constexpr size_t kSmallElems = 65536;
+    void promote_small_f16_to_f32(size_t max_elems = kSmallElems);
 
     const std::vector<std::string>& tensor_names() const { return tensor_names_; }
 
@@ -60,6 +64,8 @@ public:
     struct ggml_context* ggml_ctx() const { return ctx_; }
 
 private:
+    static void retype(struct ggml_tensor* t, enum ggml_type type);
+
     struct gguf_context*      gguf_           = nullptr;
     struct ggml_context*      ctx_            = nullptr;  // tensor metadata
     struct ggml_context*      promote_ctx_    = nullptr;  // f32 promoted tensors
@@ -67,6 +73,11 @@ private:
     ggml_backend_buffer_t     promote_buffer_ = nullptr;  // owns promoted weight data
     std::vector<std::string>  tensor_names_;
     std::unordered_map<std::string, struct ggml_tensor*> tensor_by_name_;
+    // Settings of an audio.cpp file, read before the gguf's own keys.
+    std::unordered_map<std::string, int32_t>              over_i32_;
+    std::unordered_map<std::string, float>                over_f32_;
+    std::unordered_map<std::string, std::string>          over_str_;
+    std::unordered_map<std::string, std::vector<int32_t>> over_arr_;
 };
 
 }  // namespace vv
