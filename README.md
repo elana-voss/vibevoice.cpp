@@ -172,6 +172,7 @@ VIBEVOICE_TTS_MODEL=models/vibevoice-realtime-0.5B-q8_0.gguf \
 VIBEVOICE_MODEL=models/vibevoice-realtime-0.5B-q8_0.gguf \
 VIBEVOICE_TOKENIZER=models/tokenizer.gguf \
 VIBEVOICE_VOICE=models/voice-en-Emma.gguf \
+VIBEVOICE_AUDIOCPP_15B_MODEL=models/vibevoice-1.5b-q8_0.gguf \
   ctest --test-dir build --output-on-failure
 ```
 
