@@ -69,6 +69,7 @@ bool run_qwen2_stack(struct ggml_context* /*ctx_ext*/,
     struct ggml_tensor* x   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, hidden, n_new_tokens, 1);
     struct ggml_tensor* pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_new_tokens);
     struct ggml_tensor* mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, kv_len_new, n_new_tokens);
+    ggml_set_input(x); ggml_set_input(pos); ggml_set_input(mask);
 
     struct ggml_tensor* h = x;
     std::vector<struct ggml_tensor*> k_writes(layers.size()),
@@ -96,8 +97,7 @@ bool run_qwen2_stack(struct ggml_context* /*ctx_ext*/,
     }
     ggml_build_forward_expand(gf, h);
 
-    ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
-    if (!in_buf) { ggml_free(ctx); return false; }
+    if (!vv::alloc_graph(gf)) { ggml_free(ctx); return false; }
 
     ggml_backend_tensor_set(x, inputs_embeds, 0, sizeof(float) * hidden * n_new_tokens);
     std::vector<int32_t> pos_v(n_new_tokens);
@@ -114,9 +114,7 @@ bool run_qwen2_stack(struct ggml_context* /*ctx_ext*/,
     }
     ggml_backend_tensor_set(mask, mask_v.data(), 0, sizeof(ggml_fp16_t) * mask_v.size());
 
-    if (!vv::compute_graph(gf)) {
-        ggml_backend_buffer_free(in_buf); ggml_free(ctx); return false;
-    }
+    if (!vv::compute_graph_allocated(gf)) { ggml_free(ctx); return false; }
 
     if (out_hidden) {
         out_hidden->resize(static_cast<size_t>(hidden) * n_new_tokens);
@@ -132,7 +130,6 @@ bool run_qwen2_stack(struct ggml_context* /*ctx_ext*/,
 
     kvs->past_len = kv_len_new;
 
-    ggml_backend_buffer_free(in_buf);
     ggml_free(ctx);
     return true;
 }
@@ -151,6 +148,7 @@ std::vector<float> run_speech_connector(const VibeVoiceConfig&  cfg,
     const int latent = cfg.latent;
     const int hidden = cfg.hidden;
     struct ggml_tensor* in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, latent, batch);
+    ggml_set_input(in);
 
     struct ggml_tensor* h = ggml_mul_mat(ctx, w.ac_fc1_w, in);
     if (w.ac_fc1_b) h = ggml_add(ctx, h, w.ac_fc1_b);
@@ -162,16 +160,14 @@ std::vector<float> run_speech_connector(const VibeVoiceConfig&  cfg,
     struct ggml_cgraph* gf = ggml_new_graph(ctx);
     ggml_build_forward_expand(gf, h);
 
-    ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
-    if (!in_buf) { ggml_free(ctx); return {}; }
+    if (!vv::alloc_graph(gf)) { ggml_free(ctx); return {}; }
     ggml_backend_tensor_set(in, x, 0, sizeof(float) * latent * batch);
 
     std::vector<float> out;
-    if (vv::compute_graph(gf)) {
+    if (vv::compute_graph_allocated(gf)) {
         out.assign(static_cast<size_t>(hidden) * batch, 0.0f);
         ggml_backend_tensor_get(h, out.data(), 0, sizeof(float) * out.size());
     }
-    ggml_backend_buffer_free(in_buf);
     ggml_free(ctx);
     return out;
 }

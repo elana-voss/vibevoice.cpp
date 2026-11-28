@@ -208,6 +208,7 @@ std::vector<float> run_connector(struct ggml_tensor* fc1_w,
 
     struct ggml_tensor* in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, latent_dim, T);
     ggml_set_name(in, "connector_in");
+    ggml_set_input(in);
     struct ggml_tensor* h = ggml_mul_mat(ctx, fc1_w, in);
     if (fc1_b) h = ggml_add(ctx, h, fc1_b);
     h = ggml_rms_norm(ctx, h, 1e-6f);
@@ -218,16 +219,14 @@ std::vector<float> run_connector(struct ggml_tensor* fc1_w,
     struct ggml_cgraph* gf = ggml_new_graph(ctx);
     ggml_build_forward_expand(gf, h);
 
-    ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
-    if (!in_buf) { ggml_free(ctx); return {}; }
+    if (!vv::alloc_graph(gf)) { ggml_free(ctx); return {}; }
     ggml_backend_tensor_set(in, x.data(), 0, sizeof(float) * x.size());
 
     std::vector<float> out;
-    if (vv::compute_graph(gf)) {
+    if (vv::compute_graph_allocated(gf)) {
         out.assign(static_cast<size_t>(hidden) * T, 0.0f);
         ggml_backend_tensor_get(h, out.data(), 0, sizeof(float) * out.size());
     }
-    ggml_backend_buffer_free(in_buf);
     ggml_free(ctx);
     return out;
 }
@@ -243,20 +242,19 @@ std::vector<float> lm_head_logits_last(struct ggml_tensor* lm_head_w,
 
     struct ggml_tensor* x = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, hidden);
     ggml_set_name(x, "lm_head_in");
+    ggml_set_input(x);
     struct ggml_tensor* logits = ggml_mul_mat(ctx, lm_head_w, x);
     struct ggml_cgraph* gf = ggml_new_graph(ctx);
     ggml_build_forward_expand(gf, logits);
 
-    ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
-    if (!in_buf) { ggml_free(ctx); return {}; }
+    if (!vv::alloc_graph(gf)) { ggml_free(ctx); return {}; }
     ggml_backend_tensor_set(x, hidden_last.data(), 0, sizeof(float) * hidden);
 
     std::vector<float> out;
-    if (vv::compute_graph(gf)) {
+    if (vv::compute_graph_allocated(gf)) {
         out.assign(vocab, 0.0f);
         ggml_backend_tensor_get(logits, out.data(), 0, sizeof(float) * vocab);
     }
-    ggml_backend_buffer_free(in_buf);
     ggml_free(ctx);
     return out;
 }

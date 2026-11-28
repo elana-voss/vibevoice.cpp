@@ -148,6 +148,16 @@ bool compute_graph(ggml_cgraph* graph) {
     return ggml_backend_graph_compute(b, graph) == GGML_STATUS_SUCCESS;
 }
 
+bool alloc_graph(ggml_cgraph* graph) {
+    ggml_backend_t b = backend();
+    if (!b || !graph || !g_gallocr) return false;
+    if (!ggml_gallocr_alloc_graph(g_gallocr, graph)) {
+        VV_LOG_ERROR("backend: gallocr_alloc_graph failed");
+        return false;
+    }
+    return true;
+}
+
 bool compute_graph_allocated(ggml_cgraph* graph) {
     ggml_backend_t b = backend();
     if (!b || !graph) return false;

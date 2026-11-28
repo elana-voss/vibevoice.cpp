@@ -46,6 +46,13 @@ const char* backend_name();
 // data perform implicit transfers, which is fine for v1 correctness.
 bool compute_graph(ggml_cgraph* graph);
 
+// Places every tensor of `graph` without data (its leaf inputs, marked with
+// ggml_set_input, and its intermediates) in the shared allocator's buffer,
+// with no buffer of its own per call. Set the inputs after this, then
+// compute_graph_allocated. The tensors stay valid until the next graph
+// is placed or computed through the shared allocator.
+bool alloc_graph(ggml_cgraph* graph);
+
 // Computes a graph whose tensors are already allocated (no shared gallocr),
 // so ggml-cuda can reuse its recorded CUDA graph across calls.
 bool compute_graph_allocated(ggml_cgraph* graph);
