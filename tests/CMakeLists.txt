@@ -14,6 +14,12 @@ function(vv_add_test name)
         VV_FIXTURES_DIR="${VV_FIXTURES_DIR}"
     )
     add_test(NAME ${name} COMMAND ${name})
+    if(WIN32)
+        # Windows has no rpath: the tests find ggml's DLLs in build/bin by PATH
+        # (ENVIRONMENT_MODIFICATION needs CMake 3.22; older ones ignore it).
+        set_tests_properties(${name} PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CMAKE_BINARY_DIR}/bin")
+    endif()
 endfunction()
 
 # Tests are added by later milestones; a placeholder smoke test

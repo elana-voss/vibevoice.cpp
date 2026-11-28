@@ -101,7 +101,7 @@ int main() {
 
     const std::string source =
         "Hello world this is a test of the synthesis system.";
-    const std::string wav = "/tmp/vibevoice_closed_loop.wav";
+    const std::string wav = "vibevoice_closed_loop.wav";
 
     // 1. TTS → wav. Pin --seed so the test is deterministic; without it
     // each run samples different latents and the ASR-recovered text varies

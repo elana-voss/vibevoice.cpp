@@ -77,7 +77,7 @@ int main() {
     const uint32_t seed  = 0xCAFE;
 
     // --- File path: vv_capi_tts → WAV → read PCM back. ---
-    const char* wav = "/tmp/vibevoice_capi_stream.wav";
+    const char* wav = "vibevoice_capi_stream.wav";
     rc = vv_capi_tts(text, /*voice_path=*/nullptr,
                      /*ref_audio_paths=*/nullptr, /*n_ref=*/0,
                      wav, steps, cfg, maxfr, seed);

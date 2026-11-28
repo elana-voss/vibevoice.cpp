@@ -53,7 +53,7 @@ int main() {
     }
 
     // WAV roundtrip.
-    const std::string path = "/tmp/vibevoice_audio_io_test.wav";
+    const std::string path = "vibevoice_audio_io_test.wav";
     vv_audio out{};
     out.samples     = sine.data();
     out.n_samples   = sine.size();

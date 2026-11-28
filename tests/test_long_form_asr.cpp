@@ -139,8 +139,8 @@ int main() {
 
     const std::string source =
         "Hello world this is a test of the synthesis system.";
-    const std::string short_wav = "/tmp/vibevoice_long_form_short.wav";
-    const std::string long_wav  = "/tmp/vibevoice_long_form_long.wav";
+    const std::string short_wav = "vibevoice_long_form_short.wav";
+    const std::string long_wav  = "vibevoice_long_form_long.wav";
 
     // ---- 1. TTS → short wav ------------------------------------------------
     {

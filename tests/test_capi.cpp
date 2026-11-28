@@ -78,7 +78,7 @@ int main() {
     if (rc != 0) { std::fprintf(stderr, "FAIL: vv_capi_load rc=%d\n", rc); return 1; }
 
     const std::string source = "Hello world this is a capi smoke test.";
-    const std::string wav    = "/tmp/vibevoice_capi_smoke.wav";
+    const std::string wav    = "vibevoice_capi_smoke.wav";
 
     rc = vv_capi_tts(source.c_str(),
                      /*voice_path=*/nullptr,
@@ -128,7 +128,7 @@ int main() {
         if (rc != 0) { std::fprintf(stderr, "FAIL: vv_capi_load (1.5b) rc=%d\n", rc); return 6; }
 
         const std::string source15b = "Hello world this is a capi smoke test for runtime voice cloning.";
-        const std::string wav15b    = "/tmp/vibevoice_capi_15b.wav";
+        const std::string wav15b    = "vibevoice_capi_15b.wav";
         const char* refs[1] = { ref_wav };
         rc = vv_capi_tts(source15b.c_str(),
                          /*voice_path=*/nullptr,

@@ -124,7 +124,7 @@ int main() {
     std::printf("[loop] TTS produced %zu samples (%.2fs)\n",
                 samples.size(), samples.size() / 24000.0);
 
-    const std::string out_wav = "/tmp/vibevoice_15b_loop.wav";
+    const std::string out_wav = "vibevoice_15b_loop.wav";
     {
         vv_audio a{};
         a.samples     = samples.data();
