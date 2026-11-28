@@ -74,8 +74,9 @@ int vv_capi_tts(const char*        text,
 // Streaming counterpart of vv_capi_tts for the realtime-0.5B model. Each
 // decoded audio window is converted to 24 kHz mono signed-16-bit PCM and handed
 // to `on_pcm` as soon as it is produced. Concatenating every callback's samples
-// yields exactly the PCM that vv_capi_tts writes to a WAV for the same
-// text/voice/seed (same generate path, same float→int16 conversion).
+// yields as many samples as vv_capi_tts writes to a WAV for the same
+// text/voice/seed, each within a few int16 steps of it: vv_capi_tts decodes
+// in 12-frame pieces, the stream one window at a time.
 //
 //   text              - sentence or speaker-tagged dialog (see vv_capi_tts).
 //   voice_path        - voice gguf; may be NULL if supplied to vv_capi_load.
