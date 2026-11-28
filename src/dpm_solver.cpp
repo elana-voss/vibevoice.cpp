@@ -47,13 +47,13 @@ void dpm_solver_init(const DPMSolverConfig& cfg, DPMSolverState* state) {
     }
 
     // Uniform timestep selection: linspace(N-1, 0, M+1).round(), final entry = -1
-    // (we model the final entry as -1 = sigma=0; see step logic).
+    // (we model the final entry as -1 = sigma=0; see step logic). In double,
+    // halves to even as numpy's round (audio.cpp's linspace_timesteps).
     const int M = cfg.num_inference_steps;
     state->timesteps.assign(M + 1, 0);
     for (int i = 0; i <= M; ++i) {
-        const float u = static_cast<float>(i) / M;       // 0..1
-        const float t = (1.0f - u) * (N - 1);            // N-1..0
-        state->timesteps[i] = static_cast<int>(std::round(t));
+        const double t = static_cast<double>(N - 1) * (M - i) / M;  // N-1..0
+        state->timesteps[i] = static_cast<int>(std::nearbyint(t));
     }
     // Make the last step explicitly the "alpha=1, sigma=0" terminal state.
     state->timesteps.back() = -1;
