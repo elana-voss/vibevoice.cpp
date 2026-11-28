@@ -16,6 +16,10 @@
 // Layout: ggml expects data as [T, C_in, B]; kernel as [K, C_in/groups, C_out]
 // (non-depthwise) or [K, 1, C] (depthwise, groups=C). Both are obtained
 // directly from PyTorch shapes when written through gguf.
+//
+// The transposed convolution with K == 2*stride and one batch (the speech
+// decoder's) runs as one matrix product plus an overlap-add (conv1d.cpp);
+// other shapes use ggml_conv_transpose_1d.
 
 #include "ggml.h"
 

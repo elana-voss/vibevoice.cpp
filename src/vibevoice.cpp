@@ -1,5 +1,7 @@
-// Public C API implementation. M1 scope: log + version + default params.
-// Real init/inference paths are stubbed with VV_ERR_NOT_IMPLEMENTED until M5/M6.
+// include/vibevoice.h: default params and the frees of audio and strings.
+// vv_init, vv_voice_load, vv_tts and vv_asr are upstream's placeholders and
+// return null or VV_ERR_NOT_IMPLEMENTED; synthesis and transcription go
+// through include/vibevoice_capi.h.
 
 #include "common.hpp"
 #include "vibevoice.h"

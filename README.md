@@ -50,10 +50,10 @@ that Whisper large-v3-turbo heard in the result.
 
 | Build | Steps / cfg | s per minute of audio | Word match |
 |---|---|---:|---:|
-| upstream `000e372` | 20 / 1.3 | TBD | TBD |
-| upstream `000e372` | 5 / 1.5 | TBD | TBD |
-| this repository | 20 / 1.3 | TBD | TBD |
-| this repository | 5 / 1.5 | TBD | TBD |
+| upstream `000e372` | 20 / 1.3 | 207.0 | 0.93 |
+| upstream `000e372` | 5 / 1.5 | 188.3 | 0.79 |
+| this repository | 20 / 1.3 | 19.3 | 0.93 |
+| this repository | 5 / 1.5 | 15.6 | 0.94 |
 
 Besides the ggml fix: the speech decoder runs in pieces of 12 frames when
 the whole audio is returned, the language model's key/value cache is kept in

@@ -6,9 +6,11 @@
 // DPMSolverMultistepScheduler with algorithm_type="dpmsolver++",
 // solver_order=2, lower_order_final=True).
 //
-// Each call to dpm_solver_sample() builds N small graphs (one per inference
-// step) that invoke the diffusion head; the order-1 / order-2 update rule
-// runs on the CPU between graph executions.
+// For one frame (batch 1) the head's conditioning part is computed once per
+// frame for all steps, and the step graphs are built once and reused while
+// the model, frame width and timesteps stay the same (dpm_solver_release
+// frees them). A larger batch builds one graph per step. The order-1 /
+// order-2 update rule runs on the CPU between graph executions.
 
 #include "diffusion_head.hpp"
 

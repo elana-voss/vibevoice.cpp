@@ -20,11 +20,10 @@
 //     -> stack 2 again with type=speech, then EOS classifier check
 //     -> repeat until EOS or max_speech_frames
 //
-// v1 limitations:
-//   - no CFG (cfg_scale = 1.0; only the positive condition is sampled)
-//   - no voice prompt (initial KV caches start empty); without a learned
-//     voice the generated audio will be incoherent. The wiring is correct;
-//     a follow-up will add voice-cache loading.
+// CFG samples the positive and the negative condition side by side; the
+// voice file supplies the starting K/V caches (the negative branch's too,
+// where it has one). Defaults: 5 steps, cfg 1.5 for Realtime-0.5B,
+// 20 steps, cfg 1.3 for 1.5B.
 
 #include "acoustic_tokenizer.hpp"
 #include "diffusion_head.hpp"
