@@ -49,6 +49,8 @@ int main() {
         got.insert(got.end(), win_audio.begin(), win_audio.end());
     }
 
+    // One graph for the seven equal windows, one for the final (padded) one.
+    if (cache.graph_builds != 2) { std::fprintf(stderr, "FAIL: graph built %d times, want 2\n", cache.graph_builds); return 7; }
     if (got.size() != ref.size()) { std::fprintf(stderr, "FAIL: len stream=%zu single=%zu\n", got.size(), ref.size()); return 5; }
     double sd=0, sr=0, maxabs=0;
     for (size_t i=0;i<ref.size();++i){ double d=(double)ref[i]-got[i]; sd+=d*d; sr+=(double)ref[i]*ref[i]; maxabs=std::max(maxabs,std::fabs(d)); }

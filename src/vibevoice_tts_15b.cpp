@@ -14,6 +14,7 @@
 #include "ggml.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -294,6 +295,18 @@ struct Branch {
     }
 };
 
+// Milliseconds spent per stage over a render, logged at its end.
+struct StageMs {
+    double lm_head = 0, diffusion = 0, decoder = 0, semantic = 0, connectors = 0, lm = 0;
+};
+
+// Adds the milliseconds since `t0` to `*acc` and restarts `t0`.
+void lap(std::chrono::steady_clock::time_point* t0, double* acc) {
+    const auto t1 = std::chrono::steady_clock::now();
+    *acc += std::chrono::duration<double, std::milli>(t1 - *t0).count();
+    *t0 = t1;
+}
+
 // One speech frame back into the LM, as Microsoft's generate() does: the
 // latent decoded to audio through the streaming decoder, that audio through
 // the streaming semantic encoder, and the input the acoustic connector of
@@ -310,8 +323,9 @@ struct SpeechFeedback {
     }
 
     bool step(const VibeVoiceModel& m, const std::vector<float>& z,
-              std::vector<float>* audio, std::vector<float>* embed) {
+              std::vector<float>* audio, std::vector<float>* embed, StageMs* ms) {
         const auto& cfg = m.cfg;
+        auto t0 = std::chrono::steady_clock::now();
         std::vector<float> unscaled(z.size());
         for (size_t i = 0; i < z.size(); ++i)
             unscaled[i] = z[i] / cfg.speech_scaling - cfg.speech_bias;
@@ -319,18 +333,21 @@ struct SpeechFeedback {
         if (!run_decoder_chunk_streaming(cfg, m.w, unscaled.data(), 1, decoder,
                                          decoder_first, false, &chunk)) return false;
         decoder_first = false;
+        lap(&t0, &ms->decoder);
         audio->insert(audio->end(), chunk.begin(), chunk.end());
         std::vector<float> sem;
         int frames = 0;
         semantic.is_final_chunk = false;
         if (!detail::run_encoder_chunk_streaming(m.st_enc, m.semantic_cfg, chunk, semantic,
                                                  &sem, &frames) || frames != 1) return false;
+        lap(&t0, &ms->semantic);
         *embed = run_speech_connector(cfg, m.w, z.data(), 1);
         const auto sem_emb = detail::run_connector(m.sc_fc1_w, m.sc_fc1_b, m.sc_norm,
                                                    m.sc_fc2_w, m.sc_fc2_b, sem,
                                                    m.semantic_vae_dim, 1, cfg.hidden);
         if (sem_emb.size() != embed->size()) return false;
         for (size_t i = 0; i < embed->size(); ++i) (*embed)[i] += sem_emb[i];
+        lap(&t0, &ms->connectors);
         return true;
     }
 };
@@ -412,10 +429,13 @@ int tts_15b_generate(VibeVoiceModel*            model,
     const DiffusionHeadConfig dh_cfg = diffusion_head_config(cfg);
 
     SpeechFeedback feedback;
+    StageMs ms;
     int frames = 0;
     for (int step = 0; step < max_steps; ++step) {
+        auto t0 = std::chrono::steady_clock::now();
         const int token = pick_speech_token_15b(
             detail::lm_head_logits_last(model->lm_head, pos.hidden_last, hidden, cfg.vocab_size));
+        lap(&t0, &ms.lm_head);
         if (token < 0) {
             VV_LOG_ERROR("tts_15b: no logits at step %d", step);
             return -13;
@@ -433,11 +453,12 @@ int tts_15b_generate(VibeVoiceModel*            model,
             if (dpm_solver_sample(z, cfg.latent, /*frames=*/1, /*batch=*/1,
                                   pos.hidden_last, hidden, model->w.dh, dh_cfg, solver_cfg,
                                   solver_state, neg.hidden_last, p.cfg_scale) != 0 ||
-                !feedback.step(*model, z, samples, &next)) {
+                (lap(&t0, &ms.diffusion), !feedback.step(*model, z, samples, &next, &ms))) {
                 VV_LOG_ERROR("tts_15b: speech frame %d failed", frames);
                 return -12;
             }
             ++frames;
+            t0 = std::chrono::steady_clock::now();
             if (use_cfg && !neg.feed(*model, next.data(), 1)) return -13;
         } else {
             embed_row(model->w.lm_tok_embd, token, hidden, next.data());
@@ -446,7 +467,12 @@ int tts_15b_generate(VibeVoiceModel*            model,
             VV_LOG_ERROR("tts_15b: LM step failed at step %d", step);
             return -13;
         }
+        lap(&t0, &ms.lm);
     }
+    if (frames > 0) VV_LOG_INFO(
+        "tts_15b: ms per frame: lm_head %.1f, diffusion %.1f, decoder %.1f, semantic %.1f, "
+        "connectors %.1f, lm %.1f", ms.lm_head / frames, ms.diffusion / frames,
+        ms.decoder / frames, ms.semantic / frames, ms.connectors / frames, ms.lm / frames);
     if (p.verbose) std::fprintf(stderr,
         "[tts_15b] %d frames -> %zu samples\n", frames, samples->size());
     return 0;

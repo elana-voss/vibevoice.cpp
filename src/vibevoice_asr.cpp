@@ -3,6 +3,7 @@
 #include "backend.hpp"
 #include "common.hpp"
 #include "rms_norm.hpp"
+#include "streaming_graph.hpp"
 
 #include "ggml.h"
 #include "ggml-cpu.h"
@@ -107,72 +108,22 @@ bool run_encoder_single_shot(const EncoderWeights& w, const AcousticConfig& cfg,
     return true;
 }
 
-// One streaming chunk: builds the encoder graph against `cache`, runs it,
-// extracts the per-conv "next view" data into the cache for the next call.
+// One streaming chunk on the encoder graph kept in `cache` (built on its
+// first chunk), each conv's input tail kept there for the next call.
 bool run_encoder_chunk_streaming(const EncoderWeights& w, const AcousticConfig& cfg,
                                   const std::vector<float>& audio,
                                   StreamingCache&  cache,
                                   std::vector<float>* latents,
                                   int* T_compressed) {
-    const int T = static_cast<int>(audio.size());
-    struct ggml_init_params p {};
-    p.mem_size = ggml_tensor_overhead() * 32768
-               + ggml_graph_overhead_custom(32768, false);
-    p.no_alloc = true;
-    struct ggml_context* ctx = ggml_init(p);
-    if (!ctx) return false;
-    struct ggml_tensor* x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, T, 1, 1);
-    ggml_set_name(x, "audio_chunk_in");
-    struct ggml_tensor* y_raw = encoder_forward_streaming(ctx, x, w, cfg, cache);
-    struct ggml_tensor* y = ggml_cont(ctx, ggml_permute(ctx, y_raw, 1, 0, 2, 3));
-    struct ggml_cgraph* gf = ggml_new_graph_custom(ctx, 32768, false);
-    ggml_build_forward_expand(gf, y);
-    // Make the per-conv "last context" views part of the forward graph so
-    // ggml computes them and their memory lives until we read it back.
-    for (auto& kv : cache) {
-        if (kv.second.next_view) ggml_build_forward_expand(gf, kv.second.next_view);
-    }
-
-    ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
-    if (!in_buf) { ggml_free(ctx); return false; }
-    ggml_backend_tensor_set(x, audio.data(), 0, sizeof(float) * T);
-    // Populate per-conv cache prefixes — zeros on the first chunk, the
-    // previous chunk's tail thereafter. .data was null until the alloc
-    // above, so we couldn't memcpy them inside sconv1d_causal_streaming.
-    for (auto& kv : cache) {
-        StreamingCacheEntry& e = kv.second;
-        if (!e.prefix || e.T == 0) continue;
-        const size_t need = static_cast<size_t>(e.T) * e.C;
-        if (cache.is_first_chunk || e.data.size() != need) {
-            std::vector<float> zeros(need, 0.0f);
-            ggml_backend_tensor_set(e.prefix, zeros.data(), 0, sizeof(float) * need);
-        } else {
-            ggml_backend_tensor_set(e.prefix, e.data.data(), 0, sizeof(float) * need);
-        }
-    }
-
-    if (!vv::compute_graph(gf)) {
-        ggml_backend_buffer_free(in_buf);
-        ggml_free(ctx); return false;
-    }
-    const int latent_dim = static_cast<int>(y->ne[0]);
-    *T_compressed        = static_cast<int>(y->ne[1]);
-    latents->assign(static_cast<size_t>(latent_dim) * (*T_compressed), 0.0f);
-    ggml_backend_tensor_get(y, latents->data(), 0, sizeof(float) * latents->size());
-    // Pull each conv's last-context view back into the cache entry's
-    // flat CPU buffer for the next chunk to prepend.
-    for (auto& kv : cache) {
-        StreamingCacheEntry& e = kv.second;
-        if (!e.next_view || e.T == 0) continue;
-        const size_t n = static_cast<size_t>(e.T) * e.C;
-        e.data.assign(n, 0.0f);
-        ggml_backend_tensor_get(e.next_view, e.data.data(), 0, sizeof(float) * n);
-        e.next_view = nullptr;
-        e.prefix    = nullptr;
-    }
-    cache.is_first_chunk = false;
-    ggml_backend_buffer_free(in_buf);
-    ggml_free(ctx);
+    int64_t out_ne[2] = {0, 0};
+    if (!run_streaming_chunk(
+            cache, audio.data(), static_cast<int64_t>(audio.size()), 1,
+            [&](ggml_context* ctx, ggml_tensor* x) -> ggml_tensor* {
+                ggml_tensor* y = encoder_forward_streaming(ctx, x, w, cfg, cache);
+                return y ? ggml_cont(ctx, ggml_permute(ctx, y, 1, 0, 2, 3)) : nullptr;
+            },
+            latents, out_ne)) return false;
+    *T_compressed = static_cast<int>(out_ne[1]);  // [latent_dim, T]
     return true;
 }
 

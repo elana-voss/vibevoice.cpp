@@ -8,6 +8,7 @@
 #include "backend.hpp"
 #include "common.hpp"
 #include "rms_norm.hpp"
+#include "streaming_graph.hpp"
 
 #include "ggml-cpu.h"
 #include "ggml.h"
@@ -326,9 +327,8 @@ std::vector<float> decode_latents(const VibeVoiceConfig&  cfg,
     return audio;
 }
 
-// One streaming chunk: builds the decoder graph against `cache`, runs it,
-// and pulls each conv's "next view" (its input tail) into the cache for the
-// next call. `scaled_latents` is this chunk's per-frame [latent] latents
+// One streaming chunk on the decoder graph kept in `cache` (built on its
+// first chunk), each conv's input tail kept there for the next call. `scaled_latents` is this chunk's per-frame [latent] latents
 // (frame-major, latent-fastest); pack_latents_ggml_order applies the identical
 // transform decode_latent_sequence uses, so concatenating each chunk's audio
 // is bit-exact vs a single-shot decode of the whole sequence.
@@ -346,65 +346,13 @@ bool run_decoder_chunk_streaming(const VibeVoiceConfig&  cfg,
 
     std::vector<float> packed = pack_latents_ggml_order(scaled_latents, n_frames, cfg.latent);
 
-    struct ggml_init_params p {};
-    p.mem_size = ggml_tensor_overhead() * 32768
-               + ggml_graph_overhead_custom(32768, false);
-    p.no_alloc = true;
-    struct ggml_context* ctx = ggml_init(p);
-    if (!ctx) return false;
-
-    struct ggml_tensor* z = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_frames, cfg.vae_dim, 1);
-    ggml_set_name(z, "decode_chunk_z");
-    struct ggml_tensor* y = decoder_forward_streaming(ctx, z, w.at_dec, cfg.acoustic, cache);
-    struct ggml_cgraph* gf = ggml_new_graph_custom(ctx, 32768, false);
-    ggml_build_forward_expand(gf, y);
-    // Make the per-conv "last context" views part of the forward graph so
-    // ggml computes them and their memory lives until we read it back.
-    for (auto& kv : cache) {
-        if (kv.second.next_view) ggml_build_forward_expand(gf, kv.second.next_view);
-    }
-
-    ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
-    if (!in_buf) { ggml_free(ctx); return false; }
-    ggml_backend_tensor_set(z, packed.data(), 0,
-                            sizeof(float) * cfg.vae_dim * n_frames);
-    // Populate per-conv cache prefixes — zeros on the first chunk, the
-    // previous chunk's tail thereafter. .data was null until the alloc above,
-    // so we couldn't memcpy them inside the streaming convs.
-    for (auto& kv : cache) {
-        StreamingCacheEntry& e = kv.second;
-        if (!e.prefix || e.T == 0) continue;
-        const size_t need = static_cast<size_t>(e.T) * e.C;
-        if (cache.is_first_chunk || e.data.size() != need) {
-            std::vector<float> zeros(need, 0.0f);
-            ggml_backend_tensor_set(e.prefix, zeros.data(), 0, sizeof(float) * need);
-        } else {
-            ggml_backend_tensor_set(e.prefix, e.data.data(), 0, sizeof(float) * need);
-        }
-    }
-
-    if (!vv::compute_graph(gf)) {
-        ggml_backend_buffer_free(in_buf);
-        ggml_free(ctx); return false;
-    }
-    const int T_full = static_cast<int>(y->ne[0]);
-    audio_out->assign(T_full, 0.0f);
-    ggml_backend_tensor_get(y, audio_out->data(), 0, sizeof(float) * T_full);
-    // Pull each conv's last-context view back into the cache entry's flat CPU
-    // buffer for the next chunk to prepend.
-    for (auto& kv : cache) {
-        StreamingCacheEntry& e = kv.second;
-        if (!e.next_view || e.T == 0) continue;
-        const size_t n = static_cast<size_t>(e.T) * e.C;
-        e.data.assign(n, 0.0f);
-        ggml_backend_tensor_get(e.next_view, e.data.data(), 0, sizeof(float) * n);
-        e.next_view = nullptr;
-        e.prefix    = nullptr;
-    }
-    cache.is_first_chunk = false;
-    ggml_backend_buffer_free(in_buf);
-    ggml_free(ctx);
-    return true;
+    int64_t out_ne[2] = {0, 0};
+    return run_streaming_chunk(
+        cache, packed.data(), n_frames, cfg.vae_dim,
+        [&](ggml_context* ctx, ggml_tensor* z) {
+            return decoder_forward_streaming(ctx, z, w.at_dec, cfg.acoustic, cache);
+        },
+        audio_out, out_ne);
 }
 
 namespace {

@@ -23,6 +23,7 @@
 
 #include "ggml.h"
 
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -47,9 +48,8 @@ inline int sconv1d_extra_padding(int T_in, int kernel, int stride, int pad_total
 // them as left context and produce bit-exact output vs a single-shot pass.
 //
 // `next_*` tensors are populated during graph build by sconv1d_causal_streaming
-// and are leaves expanded into the forward graph; the caller copies them
-// out after `ggml_graph_compute_with_ctx` and stores into `data` for the
-// next chunk.
+// and are outputs of the pass's graph; run_streaming_chunk copies them out
+// after each compute into `data` for the next chunk.
 struct StreamingCacheEntry {
     std::vector<float> data;           // size = context_size * C * B (B=1)
     int                T = 0;          // context_size
@@ -58,15 +58,21 @@ struct StreamingCacheEntry {
     struct ggml_tensor* prefix    = nullptr;  // input prefix leaf, filled by caller after alloc
 };
 
+struct StreamingGraph;  // the pass's lasting graph (streaming_graph.cpp)
+
 class StreamingCache {
 public:
     bool is_first_chunk = true;
     bool is_final_chunk = false;
+    int  graph_builds   = 0;  // graphs built for this pass (a test counts them)
 
     StreamingCacheEntry& operator[](const std::string& key) { return entries_[key]; }
     bool   has(const std::string& key) const { return entries_.count(key) > 0; }
     size_t size() const                       { return entries_.size(); }
-    void   clear()                            { entries_.clear(); }
+    void   clear()                            { graph.reset(); entries_.clear(); }
+
+    // The graph built for this pass, reused per chunk (run_streaming_chunk).
+    std::shared_ptr<StreamingGraph> graph;
 
     // Iterate entries — callers use this after graph compute to copy
     // next_view tensor data back into the entry's `data` buffer.

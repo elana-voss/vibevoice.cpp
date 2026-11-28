@@ -61,6 +61,7 @@ set(VIBEVOICE_SOURCES
     src/tokenizer.cpp
     src/qwen2.cpp
     src/conv1d.cpp
+    src/streaming_graph.cpp
     src/acoustic_tokenizer.cpp
     src/diffusion_head.cpp
     src/dpm_solver.cpp
