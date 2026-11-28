@@ -4,6 +4,8 @@
 #define DR_WAV_IMPLEMENTATION
 #include "dr_wav.h"
 
+#include <soxr.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -78,24 +80,32 @@ int save_wav_pcm16(const std::string& path, const vv_audio& a) {
     return VV_OK;
 }
 
-std::vector<float> resample_linear(const std::vector<float>& in,
-                                   int src_rate, int dst_rate) {
-    if (in.empty() || src_rate == dst_rate) return in;
-    if (src_rate <= 0 || dst_rate <= 0) return {};
-
-    const double ratio = static_cast<double>(dst_rate) / src_rate;
-    const size_t out_n = static_cast<size_t>(std::llround(in.size() * ratio));
-    std::vector<float> out(out_n);
-
-    for (size_t i = 0; i < out_n; ++i) {
-        const double t  = i / ratio;
-        const size_t i0 = static_cast<size_t>(t);
-        const double f  = t - i0;
-        const float  a  = in[std::min(i0,     in.size() - 1)];
-        const float  b  = in[std::min(i0 + 1, in.size() - 1)];
-        out[i] = static_cast<float>(a + (b - a) * f);
+int resample(const std::vector<float>& in, int src_rate, int dst_rate,
+             std::vector<float>* out) {
+    if (!out || src_rate <= 0 || dst_rate <= 0) return VV_ERR_INVALID_ARG;
+    if (in.empty() || src_rate == dst_rate) {
+        *out = in;
+        return VV_OK;
     }
-    return out;
+    // librosa's resample(res_type="soxr_hq") through python-soxr: one shot,
+    // float32 in and out, SOXR_HQ, ceil(n * dst / src) samples.
+    const size_t olen = (in.size() * static_cast<size_t>(dst_rate) + src_rate - 1) /
+                        static_cast<size_t>(src_rate);
+    out->assign(olen, 0.0f);
+    const soxr_io_spec_t      io = soxr_io_spec(SOXR_FLOAT32_I, SOXR_FLOAT32_I);
+    const soxr_quality_spec_t q  = soxr_quality_spec(SOXR_HQ, 0);
+    size_t odone = 0;
+    const soxr_error_t err = soxr_oneshot(src_rate, dst_rate, 1,
+                                          in.data(), in.size(), nullptr,
+                                          out->data(), olen, &odone,
+                                          &io, &q, nullptr);
+    if (err) {
+        VV_LOG_ERROR("soxr resampling %d -> %d Hz failed: %s", src_rate, dst_rate, err);
+        out->clear();
+        return VV_ERR_AUDIO;
+    }
+    out->resize(odone);
+    return VV_OK;
 }
 
 int load_wav_24k_mono(const std::string& path, std::vector<float>* out) {
@@ -112,7 +122,7 @@ int load_wav_24k_mono(const std::string& path, std::vector<float>* out) {
     if (src_sr == kVibeVoiceSampleRate) {
         *out = std::move(samples);
     } else {
-        *out = resample_linear(samples, src_sr, kVibeVoiceSampleRate);
+        return resample(samples, src_sr, kVibeVoiceSampleRate, out);
     }
     return VV_OK;
 }

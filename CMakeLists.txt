@@ -107,6 +107,54 @@ FetchContent_Declare(nlohmann_json
 FetchContent_MakeAvailable(nlohmann_json)
 target_link_libraries(vibevoice PRIVATE nlohmann_json::nlohmann_json)
 
+# libsoxr (LGPL-2.1, linked as a shared library) resamples a reference voice
+# to 24 kHz, as librosa's default (soxr_hq) does in Microsoft's processor.
+# Its CMake expects to be the top project, so it is built as an external
+# project and installed under the build tree (its DLL beside ggml's in bin).
+# VV_SOXR_URL may name a local copy of the archive.
+include(ExternalProject)
+set(VV_SOXR_URL
+    "https://downloads.sourceforge.net/project/soxr/soxr-0.1.3-Source.tar.xz"
+    CACHE STRING "libsoxr 0.1.3 source archive")
+set(VV_SOXR_PREFIX ${CMAKE_BINARY_DIR}/soxr)
+if(WIN32)
+    set(VV_SOXR_IMPLIB  ${VV_SOXR_PREFIX}/lib/soxr.lib)
+    set(VV_SOXR_RUNTIME ${CMAKE_BINARY_DIR}/bin/soxr.dll)
+else()
+    set(VV_SOXR_RUNTIME
+        ${VV_SOXR_PREFIX}/lib/${CMAKE_SHARED_LIBRARY_PREFIX}soxr${CMAKE_SHARED_LIBRARY_SUFFIX})
+endif()
+ExternalProject_Add(soxr_ext
+    URL      ${VV_SOXR_URL}
+    URL_HASH SHA256=b111c15fdc8c029989330ff559184198c161100a59312f5dc19ddeb9b5a15889
+    PREFIX   ${VV_SOXR_PREFIX}
+    CMAKE_ARGS
+        -DCMAKE_INSTALL_PREFIX=${VV_SOXR_PREFIX}
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        -DBUILD_SHARED_LIBS=ON
+        -DBUILD_TESTS=OFF
+        -DBUILD_EXAMPLES=OFF
+        -DWITH_OPENMP=OFF
+        -DWITH_LSR_BINDINGS=OFF
+        -DBIN_INSTALL_DIR=${CMAKE_BINARY_DIR}/bin
+        -DLIB_INSTALL_DIR=${VV_SOXR_PREFIX}/lib
+        -DINCLUDE_INSTALL_DIR=${VV_SOXR_PREFIX}/include
+    BUILD_BYPRODUCTS ${VV_SOXR_IMPLIB} ${VV_SOXR_RUNTIME})
+file(MAKE_DIRECTORY ${VV_SOXR_PREFIX}/include)
+add_library(soxr SHARED IMPORTED GLOBAL)
+set_target_properties(soxr PROPERTIES
+    IMPORTED_LOCATION             ${VV_SOXR_RUNTIME}
+    INTERFACE_INCLUDE_DIRECTORIES ${VV_SOXR_PREFIX}/include)
+if(WIN32)
+    set_target_properties(soxr PROPERTIES
+        IMPORTED_IMPLIB               ${VV_SOXR_IMPLIB}
+        INTERFACE_COMPILE_DEFINITIONS SOXR_DLL)
+endif()
+add_dependencies(soxr soxr_ext)
+target_link_libraries(vibevoice PRIVATE soxr)
+
 # When a ggml backend (CUDA / Metal / Vulkan / hipBLAS / blas) is enabled,
 # explicitly link its target so the static library carries the symbols
 # (mirrors the pattern in LocalAI's qwen3-tts-cpp wrapper).

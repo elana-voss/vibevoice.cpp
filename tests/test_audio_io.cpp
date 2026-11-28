@@ -1,5 +1,6 @@
-// Roundtrip test: synthesize a sine, save WAV, reload, verify samples.
-// Also exercises the linear resampler.
+// Resampler test: a 16 kHz sine resampled to 24 kHz keeps its frequency and
+// has no alias (no energy above the source's 8 kHz Nyquist). Then a WAV
+// roundtrip: synthesize a sine, save WAV, reload, verify samples.
 
 #include "audio_io.hpp"
 #include "vibevoice.h"
@@ -12,43 +13,53 @@
 namespace {
 constexpr float kPi = 3.14159265358979323846f;
 
-bool roughly_equal(float a, float b, float tol) {
-    return std::fabs(a - b) <= tol;
+// Power of x[0..n) at frequency f (Hz) for sample rate sr: |DFT bin|^2 / n.
+double power_at(const float* x, size_t n, double f, int sr) {
+    double re = 0, im = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const double ph = 2.0 * 3.14159265358979323846 * f * i / sr;
+        re += x[i] * std::cos(ph);
+        im -= x[i] * std::sin(ph);
+    }
+    return (re * re + im * im) / n;
 }
 }  // namespace
 
 int main() {
     const int   sr   = 16000;
-    const float freq = 440.0f;
+    const float freq = 3000.0f;
     const int   n    = sr;  // 1 second
     std::vector<float> sine(n);
     for (int i = 0; i < n; ++i) {
         sine[i] = 0.5f * std::sin(2.0f * kPi * freq * i / sr);
     }
 
-    // Resample 16k -> 24k -> 16k roundtrip; correlation should be high.
-    auto up   = vv::resample_linear(sine, sr, 24000);
-    if (up.empty()) { std::fprintf(stderr, "resample up empty\n"); return 1; }
-    auto down = vv::resample_linear(up,   24000, sr);
-    if (down.size() < sine.size() - 4 || down.size() > sine.size() + 4) {
-        std::fprintf(stderr, "roundtrip length mismatch: %zu vs %zu\n", down.size(), sine.size());
+    // 16 kHz -> 24 kHz. A window of 0.5 s in the middle (whole periods of
+    // 3 kHz, bins every 2 Hz), away from the filter's edges: the 3 kHz bin
+    // holds nearly all the power and the band 8..12 kHz none (linear
+    // interpolation leaves the image at 16 - 3 = 13 kHz, folded to 11 kHz).
+    std::vector<float> up;
+    if (vv::resample(sine, sr, 24000, &up) != VV_OK) {
+        std::fprintf(stderr, "FAIL: resample returned an error\n");
+        return 1;
+    }
+    if (up.size() != 24000) {
+        std::fprintf(stderr, "FAIL: %zu samples, want 24000\n", up.size());
         return 2;
     }
-
-    // Pearson-style correlation (centered) on the first 0.5 s.
-    const size_t k = std::min<size_t>(sr / 2, down.size());
-    double mu_a = 0, mu_b = 0;
-    for (size_t i = 0; i < k; ++i) { mu_a += sine[i]; mu_b += down[i]; }
-    mu_a /= k; mu_b /= k;
-    double num = 0, da = 0, db = 0;
-    for (size_t i = 0; i < k; ++i) {
-        double xa = sine[i] - mu_a;
-        double xb = down[i] - mu_b;
-        num += xa * xb; da += xa * xa; db += xb * xb;
+    const size_t off = 6000, win = 12000;
+    double total = 0;
+    for (size_t i = off; i < off + win; ++i) total += double(up[i]) * up[i];
+    const double at_f = 2.0 * power_at(up.data() + off, win, freq, 24000);
+    double alias = 0;
+    for (int f = 8000; f < 12000; f += 2) {
+        alias += 2.0 * power_at(up.data() + off, win, f, 24000);
     }
-    double corr = num / std::sqrt(da * db + 1e-12);
-    if (corr < 0.95) {
-        std::fprintf(stderr, "roundtrip correlation too low: %f\n", corr);
+    const double keep     = at_f / total;
+    const double alias_db = 10.0 * std::log10(alias / total + 1e-30);
+    if (keep < 0.999 || alias_db > -60.0) {
+        std::fprintf(stderr, "FAIL: 3 kHz holds %.5f of the power, 8-12 kHz %.1f dB\n",
+                     keep, alias_db);
         return 3;
     }
 
@@ -90,6 +101,7 @@ int main() {
         return 8;
     }
 
-    std::printf("audio_io ok: roundtrip corr=%.4f, wav max-err=%.6f\n", corr, max_err);
+    std::printf("audio_io ok: 3 kHz keeps %.5f, alias %.1f dB, wav max-err=%.6f\n",
+                keep, alias_db, max_err);
     return 0;
 }
