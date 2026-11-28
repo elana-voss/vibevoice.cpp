@@ -71,6 +71,34 @@ struct ggml_tensor* diffusion_head_forward(struct ggml_context*       ctx,
                                            const DiffusionHeadWeights& w,
                                            const DiffusionHeadConfig&  cfg);
 
+// The conditioning part depends on cond and t only, so it is
+// computed once per frame for all M steps and F columns (F = frames, or
+// cond and cond_neg side by side) into persistent tensors [hidden, F, M]:
+//   shift[l], nscale[l] = norm_l * (1 + scale_l), gate[l]   (layers)
+//   shift[L], nscale[L] = 1 + scale_final, gate[L] unused    (final layer)
+struct HeadPre {
+    std::vector<struct ggml_tensor*> shift, nscale, gate;
+};
+
+// t_emb for M step values: t_sin [freq_size, M] -> [hidden, M].
+struct ggml_tensor* head_temb(struct ggml_context* ctx, struct ggml_tensor* t_sin,
+                              const DiffusionHeadWeights& w);
+
+// Adds to gf the copies of the conditioning part into pre's tensors.
+//   cond: [hidden, F], temb: [hidden, M]
+void head_pre_build(struct ggml_context* ctx, struct ggml_cgraph* gf,
+                    struct ggml_tensor* cond, struct ggml_tensor* temb,
+                    const DiffusionHeadWeights& w, const DiffusionHeadConfig& cfg,
+                    const HeadPre& pre);
+
+// The x path of one step using pre's tensors at `step`.
+//   noisy: [latent, F]   Returns [latent, F]
+struct ggml_tensor* diffusion_head_forward_pre(struct ggml_context* ctx,
+                                               struct ggml_tensor* noisy,
+                                               const HeadPre& pre, int step,
+                                               const DiffusionHeadWeights& w,
+                                               const DiffusionHeadConfig& cfg);
+
 }  // namespace vv
 
 #endif  // VIBEVOICE_DIFFUSION_HEAD_HPP

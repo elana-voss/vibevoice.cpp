@@ -82,8 +82,8 @@ VV_API void      vv_voice_free(vv_voice* v);
 /* ---------- TTS ---------- */
 typedef struct {
     const vv_voice* voice;
-    int             n_diffusion_steps;  /* default 20 */
-    float           cfg_scale;          /* default 1.3 */
+    int             n_diffusion_steps;  /* 0 = model default (0.5B 5, 1.5B 20) */
+    float           cfg_scale;          /* 0 = model default (0.5B 1.5, 1.5B 1.3) */
     int             max_new_tokens;     /* safety cap; 0 = unbounded */
     uint32_t        seed;               /* 0 = use ctx seed */
 } vv_tts_params;

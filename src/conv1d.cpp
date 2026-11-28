@@ -8,6 +8,36 @@ namespace vv {
 
 namespace {
 
+// ggml_conv_transpose_1d(k, x, s) for K == 2*s and one batch as one
+// matrix product plus an overlap-add. k: [K, C_out, C_in], x: [T, C_in];
+// returns [(T+1)*s, C_out, 1], the same as ggml_conv_transpose_1d.
+// Output sample i*s + j = Y[j, co, i] + Y[s + j, co, i - 1].
+struct ggml_tensor* conv_transpose_1d_gemm(struct ggml_context* ctx,
+                                           struct ggml_tensor*  k,
+                                           struct ggml_tensor*  x,
+                                           int                  s) {
+    const int64_t K = k->ne[0], Co = k->ne[1], Ci = k->ne[2], T = x->ne[0];
+    struct ggml_tensor* w = ggml_cont(ctx, ggml_permute(ctx, k, 1, 2, 0, 3));  // [Ci, K, Co]
+    w = ggml_reshape_2d(ctx, w, Ci, K * Co);
+    struct ggml_tensor* xt = ggml_cont(ctx, ggml_transpose(ctx, x));            // [Ci, T]
+    struct ggml_tensor* y  = ggml_mul_mat(ctx, w, xt);                          // [K*Co, T]
+    const size_t f = ggml_element_size(y);
+    struct ggml_tensor* a = ggml_view_3d(ctx, y, s, Co, T, K * f, K * Co * f, 0);
+    struct ggml_tensor* b = ggml_view_3d(ctx, y, s, Co, T, K * f, K * Co * f, s * f);
+    a = ggml_pad_ext(ctx, ggml_cont(ctx, a), 0, 0, 0, 0, 0, 1, 0, 0);          // [s, Co, T+1]
+    b = ggml_pad_ext(ctx, ggml_cont(ctx, b), 0, 0, 0, 0, 1, 0, 0, 0);
+    struct ggml_tensor* z = ggml_cont(ctx, ggml_permute(ctx, ggml_add(ctx, a, b), 0, 2, 1, 3));
+    return ggml_reshape_3d(ctx, z, s * (T + 1), Co, 1);                         // [(T+1)*s, Co, 1]
+}
+
+struct ggml_tensor* conv_transpose_1d_any(struct ggml_context* ctx,
+                                          struct ggml_tensor*  k,
+                                          struct ggml_tensor*  x,
+                                          int                  s) {
+    if (k->ne[0] == 2 * s && x->ne[2] == 1) return conv_transpose_1d_gemm(ctx, k, x, s);
+    return ggml_conv_transpose_1d(ctx, k, x, s, /*p0=*/0, /*d0=*/1);
+}
+
 inline struct ggml_tensor* maybe_add_bias_t(struct ggml_context* ctx,
                                             struct ggml_tensor*  y,
                                             struct ggml_tensor*  bias) {
@@ -114,6 +144,26 @@ struct ggml_tensor* sconv1d_causal_streaming(struct ggml_context* ctx,
     struct ggml_tensor* y;
     if (groups == 1) {
         y = ggml_conv_1d(ctx, k, xp, stride, /*p0=*/0, /*d0=*/dilation);
+    } else if (groups == C_in && stride == 1 && B == 1) {
+        // Depthwise conv as K shifted multiply-adds in F32, no im2col:
+        // y[t, c] = sum_j xp[t + j*dilation, c] * w[j, c]
+        // The views below step xp by nb[0] and nb[1], so xp must be contiguous
+        // (it is after concat or pad; x itself may be a view).
+        if (!ggml_is_contiguous(xp)) xp = ggml_cont(ctx, xp);
+        struct ggml_tensor* kf = (kernel->type == GGML_TYPE_F32)
+                                   ? kernel : ggml_cast(ctx, kernel, GGML_TYPE_F32);
+        struct ggml_tensor* kt = ggml_cont(ctx, ggml_reshape_2d(ctx, kf, K, C_in));  // [K, C]
+        const int64_t T_out = xp->ne[0] - static_cast<int64_t>(K - 1) * dilation;
+        y = nullptr;
+        for (int j = 0; j < K; ++j) {
+            struct ggml_tensor* wj = ggml_view_2d(ctx, kt, 1, C_in, kt->nb[1],
+                                                  j * kt->nb[0]);
+            struct ggml_tensor* xj = ggml_view_2d(ctx, xp, T_out, C_in, xp->nb[1],
+                                                  static_cast<size_t>(j) * dilation * xp->nb[0]);
+            struct ggml_tensor* term = ggml_mul(ctx, xj, wj);
+            y = y ? ggml_add(ctx, y, term) : term;
+        }
+        y = ggml_reshape_3d(ctx, y, T_out, C_in, 1);
     } else if (groups == C_in) {
         y = ggml_conv_1d_dw(ctx, k, xp, stride, /*p0=*/0, /*d0=*/dilation);
     } else {
@@ -160,7 +210,7 @@ struct ggml_tensor* sconv_transpose1d_causal(struct ggml_context* ctx,
                               ? kernel
                               : ggml_cast(ctx, kernel, GGML_TYPE_F32);
 
-    struct ggml_tensor* y = ggml_conv_transpose_1d(ctx, k, x, stride, /*p0=*/0, /*d0=*/1);
+    struct ggml_tensor* y = conv_transpose_1d_any(ctx, k, x, stride);
 
     // y has shape [T_out_full, C_out, B] where T_out_full = (T-1)*stride + K.
     // Trim trim_right samples from the right (dim 0) using a view.
@@ -205,7 +255,7 @@ struct ggml_tensor* sconv_transpose1d_causal_streaming(struct ggml_context* ctx,
     // conv_transpose_1d requires F32 kernels (matches sconv_transpose1d_causal).
     struct ggml_tensor* k = (kernel->type == GGML_TYPE_F32)
                               ? kernel : ggml_cast(ctx, kernel, GGML_TYPE_F32);
-    struct ggml_tensor* y_full = ggml_conv_transpose_1d(ctx, k, xp, stride, /*p0=*/0, /*d0=*/1);
+    struct ggml_tensor* y_full = conv_transpose_1d_any(ctx, k, xp, stride);
 
     // Emit exactly the new frames' outputs: [L*stride, L*stride + T_in*stride).
     const int64_t emit_off = static_cast<int64_t>(L) * stride;

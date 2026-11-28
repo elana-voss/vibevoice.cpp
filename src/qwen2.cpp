@@ -204,7 +204,8 @@ Qwen2LayerOutput qwen2_layer_forward(struct ggml_context*     ctx,
 
 // ResidentKV ----------------------------------------------------------------
 
-bool ResidentKV::init(int n_layers, int hd, int n_kv, int max_seq_in) {
+bool ResidentKV::init(int n_layers, int hd, int n_kv, int max_seq_in,
+                      ggml_type t) {
     free();
 
     struct ggml_init_params p {};
@@ -216,8 +217,8 @@ bool ResidentKV::init(int n_layers, int hd, int n_kv, int max_seq_in) {
     k.assign(n_layers, nullptr);
     v.assign(n_layers, nullptr);
     for (int i = 0; i < n_layers; ++i) {
-        k[i] = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, hd, n_kv, max_seq_in, 1);
-        v[i] = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, hd, n_kv, max_seq_in, 1);
+        k[i] = ggml_new_tensor_4d(ctx, t, hd, n_kv, max_seq_in, 1);
+        v[i] = ggml_new_tensor_4d(ctx, t, hd, n_kv, max_seq_in, 1);
         if (!k[i] || !v[i]) { free(); return false; }
     }
     buffer = vv::allocate_ctx_tensors(ctx);

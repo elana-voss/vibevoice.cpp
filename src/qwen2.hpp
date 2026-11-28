@@ -83,7 +83,9 @@ struct ResidentKV {
     int                     max_seq  = 0;
     int                     past_len = 0;
 
-    bool init(int n_layers, int hd, int n_kv, int max_seq);
+    // kv_type F16 only where attention reads K/V as F16 (flash attention).
+    bool init(int n_layers, int hd, int n_kv, int max_seq,
+              ggml_type kv_type = GGML_TYPE_F32);
     void free();
     ~ResidentKV();
 };

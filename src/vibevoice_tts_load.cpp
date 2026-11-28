@@ -1,0 +1,345 @@
+// Loading a VibeVoice GGUF (Realtime-0.5B or 1.5B) and a Realtime voice
+// file (its cached K/V and last hidden states). Split from vibevoice_tts.cpp,
+// which runs the generation.
+#include "vibevoice_tts.hpp"
+#include "backend.hpp"
+#include "common.hpp"
+
+#include "ggml.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace vv {
+
+// ============================================================================
+//  Loaders
+// ============================================================================
+
+namespace {
+
+bool load_qwen2_layer(const ModelLoader& m, const std::string& prefix,
+                      Qwen2LayerWeights* out) {
+    auto get = [&](const char* n) { return m.tensor(prefix + n); };
+    out->attn_norm   = get("attn_norm.weight");
+    out->attn_q      = get("attn_q.weight");
+    out->attn_q_bias = get("attn_q.bias");
+    out->attn_k      = get("attn_k.weight");
+    out->attn_k_bias = get("attn_k.bias");
+    out->attn_v      = get("attn_v.weight");
+    out->attn_v_bias = get("attn_v.bias");
+    out->attn_o      = get("attn_o.weight");
+    out->ffn_norm    = get("ffn_norm.weight");
+    out->ffn_gate    = get("ffn_gate.weight");
+    out->ffn_up      = get("ffn_up.weight");
+    out->ffn_down    = get("ffn_down.weight");
+    return out->attn_norm && out->attn_q && out->attn_k && out->attn_v &&
+           out->attn_o && out->ffn_norm && out->ffn_gate && out->ffn_up &&
+           out->ffn_down;
+}
+
+bool load_qwen2_stack(const ModelLoader& m, const std::string& prefix,
+                      int n_layers, std::vector<Qwen2LayerWeights>* out) {
+    out->assign(n_layers, {});
+    for (int i = 0; i < n_layers; ++i) {
+        char buf[64]; std::snprintf(buf, sizeof(buf), "%sblk.%d.", prefix.c_str(), i);
+        if (!load_qwen2_layer(m, buf, &(*out)[i])) {
+            VV_LOG_ERROR("load_qwen2_stack: layer %d incomplete (prefix %s)", i, prefix.c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
+    if (!out->loader.load(path)) return false;
+    auto& m = out->loader;
+    // ggml's element-wise ops don't accept mixed f32/f16; promote all small
+    // tensors up front so RMSNorm scales, biases, gammas, scaling buffers and
+    // tiny embeddings work in fp32 even when the gguf is fp16. Matmul weights
+    // (large 2-D tensors) stay f16.
+    m.promote_small_f16_to_f32();
+
+    out->variant = m.get_str("vibevoice.variant", "realtime-0.5b");
+    const bool is_asr      = (out->variant == "asr-7b");
+    const bool is_realtime = (out->variant == "realtime-0.5b");
+    const bool is_15b      = (out->variant == "1.5b");
+
+    auto& c = out->cfg;
+    c.hidden       = m.get_i32 ("vibevoice.hidden");
+    c.n_layers_lm  = m.get_i32 ("vibevoice.n_layers_lm");
+    c.n_layers_tlm = m.get_i32 ("vibevoice.n_layers_tlm");
+    c.n_heads      = m.get_i32 ("vibevoice.n_heads");
+    c.n_kv_heads   = m.get_i32 ("vibevoice.n_kv_heads");
+    c.head_dim     = m.get_i32 ("vibevoice.head_dim");
+    c.vocab_size   = m.get_i32 ("vibevoice.vocab_size");
+    c.rope_theta   = m.get_f32 ("vibevoice.rope_theta",   1.0e6f);
+    c.rms_norm_eps = m.get_f32 ("vibevoice.rms_norm_eps", 1.0e-6f);
+    c.latent       = m.get_i32 ("vibevoice.diffusion.latent",      64);
+    c.head_layers  = m.get_i32 ("vibevoice.diffusion.head_layers",  4);
+    c.ffn_ratio    = m.get_f32 ("vibevoice.diffusion.ffn_ratio",  3.0f);
+    c.vae_dim      = m.get_i32 ("vibevoice.acoustic.vae_dim",      64);
+    c.sample_rate  = m.get_i32 ("vibevoice.sample_rate",        24000);
+
+    // Acoustic decoder config (we only use the decoder side here)
+    c.acoustic.channels   = 1;
+    c.acoustic.vae_dim    = c.vae_dim;
+    c.acoustic.eps        = m.get_f32("vibevoice.acoustic.eps", 1e-5f);
+    auto ratios = m.get_i32_array("vibevoice.acoustic.encoder_ratios");
+    auto depths = m.get_i32_array("vibevoice.acoustic.decoder_depths");
+    if (ratios.empty() || depths.empty()) {
+        VV_LOG_ERROR("vibevoice_load: acoustic ratios/depths missing");
+        return false;
+    }
+    c.acoustic.ratios.assign(ratios.begin(), ratios.end());
+    c.acoustic.depths.assign(depths.begin(), depths.end());
+    c.acoustic.kernel_stem = 7;
+    c.acoustic.kernel_head = 7;
+    c.acoustic.ffn_mult    = 4;
+
+    // ---- LM stacks ----
+    auto& w = out->w;
+    w.lm_tok_embd = m.tensor("lm.tok_embd.weight");
+    if (!w.lm_tok_embd) {
+        VV_LOG_ERROR("vibevoice_load: missing lm.tok_embd.weight");
+        return false;
+    }
+    if (!load_qwen2_stack(m, "lm.",  c.n_layers_lm,  &w.lm_layers))  return false;
+    if (is_realtime) {
+        if (!load_qwen2_stack(m, "tlm.", c.n_layers_tlm, &w.tlm_layers)) return false;
+        w.tlm_output_norm = m.tensor("tlm.output_norm.weight");
+        w.tts_input_types = m.tensor("tts.input_types.weight");
+        if (!w.tlm_output_norm || !w.tts_input_types) {
+            VV_LOG_ERROR("vibevoice_load: missing tlm.output_norm or tts.input_types");
+            return false;
+        }
+    }
+
+    // ---- acoustic connector (always present) ----
+    w.ac_fc1_w = m.tensor("ac.fc1.weight");
+    w.ac_fc1_b = m.tensor("ac.fc1.bias");
+    w.ac_norm  = m.tensor("ac.norm.weight");
+    w.ac_fc2_w = m.tensor("ac.fc2.weight");
+    w.ac_fc2_b = m.tensor("ac.fc2.bias");
+    if (!w.ac_fc1_w || !w.ac_fc2_w) {
+        VV_LOG_ERROR("vibevoice_load: acoustic connector missing");
+        return false;
+    }
+
+    if (is_realtime) {
+        // ---- TTS-specific: EOS classifier + diffusion head + acoustic decoder ----
+        w.eos_fc1_w = m.tensor("eos.fc1.weight");
+        w.eos_fc1_b = m.tensor("eos.fc1.bias");
+        w.eos_fc2_w = m.tensor("eos.fc2.weight");
+        w.eos_fc2_b = m.tensor("eos.fc2.bias");
+        if (!w.eos_fc1_w || !w.eos_fc2_w) {
+            VV_LOG_ERROR("vibevoice_load: eos classifier missing");
+            return false;
+        }
+        DiffusionHeadConfig dhc;
+        dhc.hidden      = c.hidden;
+        dhc.latent      = c.latent;
+        dhc.head_layers = c.head_layers;
+        dhc.ffn_ratio   = c.ffn_ratio;
+        dhc.eps         = c.rms_norm_eps;
+        dhc.freq_size   = 256;
+        if (!load_diffusion_head(m, "dh.", dhc, &w.dh)) return false;
+        if (!load_decoder(m, "at.dec", c.acoustic, &w.at_dec)) return false;
+    }
+
+    if (is_15b) {
+        // ---- 1.5B: single-stack LM + diffusion head + decoder + encoders ----
+        // No EOS classifier (uses LM logits + speech_end token instead).
+        DiffusionHeadConfig dhc;
+        dhc.hidden      = c.hidden;
+        dhc.latent      = c.latent;
+        dhc.head_layers = c.head_layers;
+        dhc.ffn_ratio   = c.ffn_ratio;
+        dhc.eps         = c.rms_norm_eps;
+        dhc.freq_size   = 256;
+        if (!load_diffusion_head(m, "dh.", dhc, &w.dh)) return false;
+        if (!load_decoder(m, "at.dec", c.acoustic, &w.at_dec)) return false;
+        // Single LM stack: stash its final RMSNorm in tlm_output_norm so the
+        // run_qwen2_stack call site can reuse the same hook the realtime path
+        // uses for the upper stack.
+        w.tlm_output_norm = m.tensor("lm.output_norm.weight");
+        if (!w.tlm_output_norm) {
+            VV_LOG_ERROR("vibevoice_load: missing lm.output_norm.weight");
+            return false;
+        }
+        out->lm_head = m.tensor("lm_head.weight");
+        if (!out->lm_head) {
+            VV_LOG_ERROR("vibevoice_load: missing lm_head.weight");
+            return false;
+        }
+    }
+
+    if (is_asr || is_15b) {
+        // ---- ASR-specific: encoders + semantic connector + lm_head ----
+        // Encoder depths are forward order (3,3,3,3,3,3,8) — different from
+        // the (reversed) decoder depths the TTS path uses.
+        AcousticConfig enc_cfg = c.acoustic;
+        auto enc_depths = m.get_i32_array("vibevoice.acoustic.encoder_depths");
+        if (!enc_depths.empty()) enc_cfg.depths.assign(enc_depths.begin(), enc_depths.end());
+
+        if (!load_encoder(m, "at.enc", enc_cfg, &out->at_enc)) {
+            VV_LOG_ERROR("vibevoice_load: acoustic encoder load failed");
+            return false;
+        }
+        // Update the model's acoustic config so callers (e.g. the test) get the
+        // right depths when running encoder_forward.
+        c.acoustic = enc_cfg;
+        // Semantic config (separate ratios/depths possible, but in practice same)
+        out->semantic_vae_dim = m.get_i32("vibevoice.semantic.vae_dim", 128);
+        out->semantic_cfg.channels = 1;
+        out->semantic_cfg.vae_dim  = out->semantic_vae_dim;
+        out->semantic_cfg.eps      = m.get_f32("vibevoice.acoustic.eps", 1e-5f);
+        auto sm_ratios = m.get_i32_array("vibevoice.semantic.encoder_ratios");
+        auto sm_depths = m.get_i32_array("vibevoice.semantic.encoder_depths");
+        if (sm_ratios.empty()) sm_ratios = ratios;
+        if (sm_depths.empty()) sm_depths.assign(c.acoustic.depths.begin(), c.acoustic.depths.end());
+        out->semantic_cfg.ratios.assign(sm_ratios.begin(), sm_ratios.end());
+        out->semantic_cfg.depths.assign(sm_depths.begin(), sm_depths.end());
+        out->semantic_cfg.kernel_stem = 7;
+        out->semantic_cfg.kernel_head = 7;
+        out->semantic_cfg.ffn_mult    = 4;
+        if (!load_encoder(m, "st.enc", out->semantic_cfg, &out->st_enc)) {
+            VV_LOG_ERROR("vibevoice_load: semantic encoder load failed");
+            return false;
+        }
+        out->sc_fc1_w = m.tensor("sc.fc1.weight");
+        out->sc_fc1_b = m.tensor("sc.fc1.bias");
+        out->sc_norm  = m.tensor("sc.norm.weight");
+        out->sc_fc2_w = m.tensor("sc.fc2.weight");
+        out->sc_fc2_b = m.tensor("sc.fc2.bias");
+        out->lm_head  = m.tensor("lm_head.weight");
+        if (!out->sc_fc1_w || !out->sc_fc2_w || !out->lm_head) {
+            VV_LOG_ERROR("vibevoice_load: semantic connector or lm_head missing");
+            return false;
+        }
+        // ASR also has full output_norm
+        if (!w.tlm_output_norm) w.tlm_output_norm = m.tensor("lm.output_norm.weight");
+    }
+
+    // ---- speech scaling buffers (handle fp32 or fp16) ----
+    // Tensors live on the active backend's buffer; read the first scalar
+    // via ggml_backend_tensor_get (memcpy on CPU, DtoH on GPU).
+    auto load_scalar = [](struct ggml_tensor* t) -> float {
+        if (!t) return 0.0f;
+        if (t->type == GGML_TYPE_F32) {
+            float v = 0.0f;
+            ggml_backend_tensor_get(t, &v, 0, sizeof(float));
+            return v;
+        }
+        if (t->type == GGML_TYPE_F16) {
+            ggml_fp16_t h = 0;
+            ggml_backend_tensor_get(t, &h, 0, sizeof(ggml_fp16_t));
+            return ggml_fp16_to_fp32(h);
+        }
+        return 0.0f;
+    };
+    c.speech_scaling = load_scalar(m.tensor("speech.scaling"));
+    c.speech_bias    = load_scalar(m.tensor("speech.bias"));
+
+    VV_LOG_INFO("vibevoice_load: hidden=%d  layers=%d+%d  vocab=%d  scaling=%.4f bias=%.4f",
+                c.hidden, c.n_layers_lm, c.n_layers_tlm, c.vocab_size,
+                static_cast<double>(c.speech_scaling),
+                static_cast<double>(c.speech_bias));
+    return true;
+}
+
+bool vibevoice_voice_load(const std::string&    path,
+                          const VibeVoiceModel& model,
+                          VibeVoiceVoice*       out) {
+    if (!out) return false;
+    static thread_local ModelLoader v_loader;
+    if (!v_loader.load(path)) {
+        VV_LOG_ERROR("voice_load: failed to open %s", path.c_str());
+        return false;
+    }
+    auto& m = v_loader;
+
+    const int hidden    = m.get_i32("voice.hidden");
+    const int head_dim  = m.get_i32("voice.head_dim");
+    const int n_kv      = m.get_i32("voice.n_kv_heads");
+    const int n_lm_l    = m.get_i32("voice.lm.n_layers");
+    const int n_tlm_l   = m.get_i32("voice.tts_lm.n_layers");
+    out->seq_lm  = m.get_i32("voice.lm.seq_len");
+    out->seq_tlm = m.get_i32("voice.tts_lm.seq_len");
+
+    if (hidden != model.cfg.hidden || head_dim != model.cfg.head_dim ||
+        n_kv   != model.cfg.n_kv_heads ||
+        n_lm_l  != model.cfg.n_layers_lm ||
+        n_tlm_l != model.cfg.n_layers_tlm) {
+        VV_LOG_ERROR("voice_load: shape mismatch with model "
+                     "(hidden %d/%d head_dim %d/%d n_kv %d/%d "
+                     "lm_layers %d/%d tlm_layers %d/%d)",
+                     hidden, model.cfg.hidden, head_dim, model.cfg.head_dim,
+                     n_kv, model.cfg.n_kv_heads,
+                     n_lm_l, model.cfg.n_layers_lm,
+                     n_tlm_l, model.cfg.n_layers_tlm);
+        return false;
+    }
+
+    auto load_stack = [&](const char* prefix, int n_layers, int seq_len,
+                          std::vector<LayerKV>* dst) {
+        dst->assign(n_layers, {});
+        const size_t n = static_cast<size_t>(head_dim) * n_kv * seq_len;
+        for (int i = 0; i < n_layers; ++i) {
+            char nk[64], nv[64];
+            std::snprintf(nk, sizeof(nk), "%s.k.%d", prefix, i);
+            std::snprintf(nv, sizeof(nv), "%s.v.%d", prefix, i);
+            struct ggml_tensor* k = m.tensor(nk);
+            struct ggml_tensor* v = m.tensor(nv);
+            if (!k || !v) {
+                VV_LOG_ERROR("voice_load: missing %s or %s", nk, nv);
+                return false;
+            }
+            (*dst)[i].k.assign(n, 0.0f);
+            (*dst)[i].v.assign(n, 0.0f);
+            ggml_backend_tensor_get(k, (*dst)[i].k.data(), 0, sizeof(float) * n);
+            ggml_backend_tensor_get(v, (*dst)[i].v.data(), 0, sizeof(float) * n);
+            (*dst)[i].past_len = seq_len;
+        }
+        return true;
+    };
+    if (!load_stack("voice.lm",     n_lm_l,  out->seq_lm,  &out->kv_lm))  return false;
+    if (!load_stack("voice.tts_lm", n_tlm_l, out->seq_tlm, &out->kv_tlm)) return false;
+
+    struct ggml_tensor* tlm_h = m.tensor("voice.tts_lm.last_hidden");
+    if (!tlm_h) {
+        VV_LOG_ERROR("voice_load: missing voice.tts_lm.last_hidden");
+        return false;
+    }
+    auto last_col = [&](struct ggml_tensor* t, int seq, std::vector<float>* dst) {
+        dst->resize(hidden);
+        ggml_backend_tensor_get(t, dst->data(),
+                                sizeof(float) * static_cast<size_t>(hidden) * (seq - 1),
+                                sizeof(float) * hidden);
+    };
+    last_col(tlm_h, out->seq_tlm, &out->tlm_last_hidden);
+
+    // Optional negative branch (CFG).
+    out->has_neg = m.get_bool("voice.has_neg", false);
+    if (out->has_neg) {
+        out->seq_neg_lm  = m.get_i32("voice.neg_lm.seq_len");
+        out->seq_neg_tlm = m.get_i32("voice.neg_tts_lm.seq_len");
+        if (!load_stack("voice.neg_lm",     n_lm_l,  out->seq_neg_lm,  &out->kv_neg_lm))  out->has_neg = false;
+        if (!load_stack("voice.neg_tts_lm", n_tlm_l, out->seq_neg_tlm, &out->kv_neg_tlm)) out->has_neg = false;
+        struct ggml_tensor* nh = m.tensor("voice.neg_tts_lm.last_hidden");
+        if (out->has_neg && nh) {
+            last_col(nh, out->seq_neg_tlm, &out->neg_tlm_last_hidden);
+        }
+    }
+
+    VV_LOG_INFO("voice_load: %s  lm=%dx%d  tlm=%dx%d  neg=%s",
+                path.c_str(), n_lm_l, out->seq_lm, n_tlm_l, out->seq_tlm,
+                out->has_neg ? "on" : "off");
+    return true;
+}
+
+}  // namespace vv

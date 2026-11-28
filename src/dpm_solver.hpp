@@ -56,6 +56,10 @@ int dpm_solver_sample(std::vector<float>&         x,
                       const std::vector<float>&   cond_neg = {},
                       float                       cfg_scale = 1.0f);
 
+// Frees the lasting head state (conditioning tensors, step graphs) if built
+// for `w`, or in any case when `w` is null. Called when a model is unloaded.
+void dpm_solver_release(const DiffusionHeadWeights* w);
+
 }  // namespace vv
 
 #endif  // VIBEVOICE_DPM_SOLVER_HPP

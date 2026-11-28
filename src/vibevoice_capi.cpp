@@ -136,8 +136,8 @@ int vv_capi_tts(const char*        text,
     const bool is_15b = (g.tts->variant == "1.5b");
 
     vv::VibeVoiceTTSParams p;
-    p.cfg_scale          = cfg_scale > 0.0f ? cfg_scale : 1.3f;
-    p.n_diffusion_steps  = n_diffusion_steps > 0 ? n_diffusion_steps : 20;
+    p.cfg_scale          = cfg_scale;          // 0 -> model default
+    p.n_diffusion_steps  = n_diffusion_steps;  // 0 -> model default
     p.max_speech_frames  = max_speech_frames > 0 ? max_speech_frames : 200;
     p.seed               = seed;
     p.verbose            = false;
@@ -208,8 +208,8 @@ int vv_capi_tts_stream(const char* text,
     }
 
     vv::VibeVoiceTTSParams p;
-    p.cfg_scale          = cfg_scale > 0.0f ? cfg_scale : 1.3f;
-    p.n_diffusion_steps  = n_diffusion_steps > 0 ? n_diffusion_steps : 20;
+    p.cfg_scale          = cfg_scale;          // 0 -> model default
+    p.n_diffusion_steps  = n_diffusion_steps;  // 0 -> model default
     p.max_speech_frames  = max_speech_frames > 0 ? max_speech_frames : 200;
     p.seed               = seed;
     p.verbose            = false;

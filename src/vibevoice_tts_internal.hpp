@@ -1,0 +1,53 @@
+#ifndef VIBEVOICE_TTS_INTERNAL_HPP
+#define VIBEVOICE_TTS_INTERNAL_HPP
+
+// What vibevoice_tts.cpp (Realtime-0.5B, loaders, shared runners) and
+// vibevoice_tts_15b.cpp (the 1.5B generator) share. Not installed.
+
+#include "vibevoice_tts.hpp"
+
+#include <string>
+#include <vector>
+
+struct ggml_context;
+struct ggml_tensor;
+
+namespace vv {
+
+// One forward pass through a Qwen2 stack over `n_new_tokens` input
+// embeddings [hidden * n_new_tokens] at absolute position `pos_start`; new
+// K/V go into `kvs`. Either output may be null.
+bool run_qwen2_stack(struct ggml_context* ctx_ext,
+                     const VibeVoiceConfig& cfg,
+                     const std::vector<Qwen2LayerWeights>& layers,
+                     struct ggml_tensor*  output_norm,
+                     int                  pos_start,
+                     int                  n_new_tokens,
+                     const float*         inputs_embeds,
+                     ResidentKV*           kvs,
+                     std::vector<float>*   out_hidden,
+                     std::vector<float>*   out_hidden_last);
+
+// SpeechConnector: y = fc2(rmsnorm_last_dim(fc1(x))), x [latent, B] to
+// [hidden, B].
+std::vector<float> run_speech_connector(const VibeVoiceConfig&  cfg,
+                                        const VibeVoiceWeights& w,
+                                        const float*            x,
+                                        int                     B);
+
+// Decodes per-frame latents [latent] (frame-major) to audio in one pass.
+std::vector<float> decode_latent_sequence(const VibeVoiceConfig&  cfg,
+                                          const VibeVoiceWeights& w,
+                                          const float*            latents,
+                                          int                     n_frames);
+
+// The 1.5B generator (vibevoice_tts_15b.cpp); `p` has the model defaults
+// applied.
+int tts_15b_generate(VibeVoiceModel*            model,
+                     const std::string&         text,
+                     const VibeVoiceTTSParams&  p,
+                     std::vector<float>*        samples);
+
+}  // namespace vv
+
+#endif  // VIBEVOICE_TTS_INTERNAL_HPP

@@ -169,4 +169,72 @@ struct ggml_tensor* diffusion_head_forward(struct ggml_context*        ctx,
     return x;
 }
 
+struct ggml_tensor* head_temb(struct ggml_context* ctx, struct ggml_tensor* t_sin,
+                              const DiffusionHeadWeights& w) {
+    // F32 precision: with M > 16 columns ggml-cuda takes cuBLAS, whose default
+    // for F16 weights accumulates in F16 (0.2 % mean, 0.6 % max off the per-step path at 20 steps).
+    struct ggml_tensor* t = ggml_mul_mat(ctx, w.t_embed_lin1, t_sin);
+    ggml_mul_mat_set_prec(t, GGML_PREC_F32);
+    t = ggml_silu(ctx, t);
+    t = ggml_mul_mat(ctx, w.t_embed_lin2, t);
+    ggml_mul_mat_set_prec(t, GGML_PREC_F32);
+    return t;
+}
+
+void head_pre_build(struct ggml_context* ctx, struct ggml_cgraph* gf,
+                    struct ggml_tensor* cond, struct ggml_tensor* temb,
+                    const DiffusionHeadWeights& w, const DiffusionHeadConfig& cfg,
+                    const HeadPre& pre) {
+    const int64_t h = cfg.hidden, F = cond->ne[1], M = temb->ne[1];
+    // c[:, f, i] = cond_proj @ cond[:, f] + temb[:, i]
+    struct ggml_tensor* cp = ggml_mul_mat(ctx, w.cond_proj, cond);
+    cp = ggml_repeat_4d(ctx, ggml_reshape_3d(ctx, cp, h, F, 1), h, F, M, 1);
+    struct ggml_tensor* c = ggml_add(ctx, cp, ggml_reshape_3d(ctx, temb, h, 1, M));
+    struct ggml_tensor* s = ggml_reshape_2d(ctx, ggml_silu(ctx, c), h, F * M);
+
+    const size_t L = w.layers.size();
+    for (size_t l = 0; l <= L; ++l) {
+        const bool fin = (l == L);
+        struct ggml_tensor* m = ggml_mul_mat(ctx, fin ? w.final_adaln : w.layers[l].adaln, s);
+        ggml_mul_mat_set_prec(m, GGML_PREC_F32);  // F * M columns: see head_temb
+        auto part = [&](int64_t k) {
+            return ggml_view_2d(ctx, m, h, F * M, m->nb[1], k * h * ggml_element_size(m));
+        };
+        struct ggml_tensor* scale = ggml_cont(ctx, part(1));
+        struct ggml_tensor* ns;
+        if (fin) {
+            ns = ggml_scale_bias(ctx, scale, 1.0f, 1.0f);
+        } else {
+            ns = ggml_add(ctx, ggml_mul(ctx, scale, w.layers[l].norm), w.layers[l].norm);
+        }
+        ggml_build_forward_expand(gf, ggml_cpy(ctx, part(0), pre.shift[l]));
+        ggml_build_forward_expand(gf, ggml_cpy(ctx, ns, pre.nscale[l]));
+        if (!fin) ggml_build_forward_expand(gf, ggml_cpy(ctx, part(2), pre.gate[l]));
+    }
+}
+
+struct ggml_tensor* diffusion_head_forward_pre(struct ggml_context* ctx,
+                                               struct ggml_tensor* noisy,
+                                               const HeadPre& pre, int step,
+                                               const DiffusionHeadWeights& w,
+                                               const DiffusionHeadConfig& cfg) {
+    auto at = [&](struct ggml_tensor* t) {
+        return ggml_view_2d(ctx, t, t->ne[0], t->ne[1], t->nb[1], step * t->nb[2]);
+    };
+    struct ggml_tensor* x = ggml_mul_mat(ctx, w.noisy_proj, noisy);
+    const size_t L = w.layers.size();
+    for (size_t l = 0; l < L; ++l) {
+        const HeadLayerWeights& lw = w.layers[l];
+        struct ggml_tensor* mod = ggml_rms_norm(ctx, x, cfg.eps);
+        mod = ggml_add(ctx, ggml_mul(ctx, mod, at(pre.nscale[l])), at(pre.shift[l]));
+        struct ggml_tensor* g = ggml_mul_mat(ctx, lw.ffn_gate, mod);
+        struct ggml_tensor* u = ggml_mul_mat(ctx, lw.ffn_up,   mod);
+        struct ggml_tensor* f = ggml_mul_mat(ctx, lw.ffn_down, ggml_swiglu_split(ctx, g, u));
+        x = ggml_add(ctx, x, ggml_mul(ctx, f, at(pre.gate[l])));
+    }
+    struct ggml_tensor* mod = ggml_rms_norm(ctx, x, cfg.eps);
+    mod = ggml_add(ctx, ggml_mul(ctx, mod, at(pre.nscale[L])), at(pre.shift[L]));
+    return ggml_mul_mat(ctx, w.final_proj, mod);
+}
+
 }  // namespace vv

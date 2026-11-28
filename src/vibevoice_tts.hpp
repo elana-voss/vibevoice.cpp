@@ -115,6 +115,12 @@ struct VibeVoiceModel {
     struct ggml_tensor* sc_norm   = nullptr;
     struct ggml_tensor* sc_fc2_w  = nullptr; struct ggml_tensor* sc_fc2_b = nullptr;
     struct ggml_tensor* lm_head   = nullptr;
+
+    VibeVoiceModel() = default;
+    VibeVoiceModel(const VibeVoiceModel&) = delete;
+    VibeVoiceModel& operator=(const VibeVoiceModel&) = delete;
+    // Frees the solver's lasting state built on w.dh before the weights go.
+    ~VibeVoiceModel() { dpm_solver_release(&w.dh); }
 };
 
 bool vibevoice_load(const std::string& gguf_path, VibeVoiceModel* out);
@@ -161,8 +167,12 @@ struct VibeVoiceTTSParams {
     std::vector<std::string> ref_audio_paths;
 
     int      max_speech_frames = 200;
-    float    cfg_scale         = 1.3f;
-    int      n_diffusion_steps = 20;
+    // 0 = the model's default: Realtime-0.5B 1.5 and 5 steps, 1.5B 1.3 and 20.
+    float    cfg_scale         = 0.0f;
+    int      n_diffusion_steps = 0;
+    // Realtime-0.5B: decode once this many new frames wait (or at the end);
+    // 0 = every speech window (6 frames). vibevoice_tts_generate sets 12.
+    int      min_decode_frames = 0;
     uint32_t seed              = 0;
     bool     verbose           = false;
 };

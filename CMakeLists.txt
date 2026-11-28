@@ -34,6 +34,9 @@ set(GGML_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
 set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 if(VIBEVOICE_GGML_CUDA)
     set(GGML_CUDA   ON CACHE BOOL "" FORCE)
+    # The diffusion head's step graphs are built once and replayed per frame;
+    # CUDA graphs capture them (ggml's default is OFF).
+    set(GGML_CUDA_GRAPHS ON CACHE BOOL "ggml: use CUDA graphs")
 endif()
 if(VIBEVOICE_GGML_METAL)
     set(GGML_METAL  ON CACHE BOOL "" FORCE)
@@ -61,6 +64,8 @@ set(VIBEVOICE_SOURCES
     src/diffusion_head.cpp
     src/dpm_solver.cpp
     src/vibevoice_tts.cpp
+    src/vibevoice_tts_15b.cpp
+    src/vibevoice_tts_load.cpp
     src/vibevoice_asr.cpp
 )
 

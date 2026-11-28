@@ -148,6 +148,12 @@ bool compute_graph(ggml_cgraph* graph) {
     return ggml_backend_graph_compute(b, graph) == GGML_STATUS_SUCCESS;
 }
 
+bool compute_graph_allocated(ggml_cgraph* graph) {
+    ggml_backend_t b = backend();
+    if (!b || !graph) return false;
+    return ggml_backend_graph_compute(b, graph) == GGML_STATUS_SUCCESS;
+}
+
 ggml_backend_buffer_t allocate_ctx_tensors(ggml_context* ctx) {
     ggml_backend_t b = backend();
     if (!b || !ctx) return nullptr;

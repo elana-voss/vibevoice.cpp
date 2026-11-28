@@ -15,7 +15,7 @@ int main() {
     if (p.use_f16_kv != true) return 4;
     auto tts = vv_tts_default_params();
     auto asr = vv_asr_default_params();
-    if (tts.n_diffusion_steps != 20) return 2;
+    if (tts.n_diffusion_steps != 0 || tts.cfg_scale != 0.0f) return 2;
     if (asr.greedy != true)         return 3;
     std::printf("smoke ok: %s\n", v);
     return 0;

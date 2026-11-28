@@ -22,8 +22,8 @@ vv_context_params vv_context_default_params(void) {
 vv_tts_params vv_tts_default_params(void) {
     vv_tts_params p;
     p.voice             = nullptr;
-    p.n_diffusion_steps = 20;
-    p.cfg_scale         = 1.3f;
+    p.n_diffusion_steps = 0;     // model default
+    p.cfg_scale         = 0.0f;  // model default
     p.max_new_tokens    = 0;
     p.seed              = 0;
     return p;

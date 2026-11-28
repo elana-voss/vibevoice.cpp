@@ -1,4 +1,8 @@
+// Text to speech with Realtime-0.5B (whole audio and streamed), the runners
+// both models share, and the dispatch to the 1.5B generator
+// (vibevoice_tts_15b.cpp). Loading is in vibevoice_tts_load.cpp.
 #include "vibevoice_tts.hpp"
+#include "vibevoice_tts_internal.hpp"
 #include "vibevoice_speech_helpers.hpp"
 #include "audio_io.hpp"
 #include "backend.hpp"
@@ -19,339 +23,8 @@
 namespace vv {
 
 // ============================================================================
-//  Loaders
-// ============================================================================
-
-namespace {
-
-bool load_qwen2_layer(const ModelLoader& m, const std::string& prefix,
-                      Qwen2LayerWeights* out) {
-    auto get = [&](const char* n) { return m.tensor(prefix + n); };
-    out->attn_norm   = get("attn_norm.weight");
-    out->attn_q      = get("attn_q.weight");
-    out->attn_q_bias = get("attn_q.bias");
-    out->attn_k      = get("attn_k.weight");
-    out->attn_k_bias = get("attn_k.bias");
-    out->attn_v      = get("attn_v.weight");
-    out->attn_v_bias = get("attn_v.bias");
-    out->attn_o      = get("attn_o.weight");
-    out->ffn_norm    = get("ffn_norm.weight");
-    out->ffn_gate    = get("ffn_gate.weight");
-    out->ffn_up      = get("ffn_up.weight");
-    out->ffn_down    = get("ffn_down.weight");
-    return out->attn_norm && out->attn_q && out->attn_k && out->attn_v &&
-           out->attn_o && out->ffn_norm && out->ffn_gate && out->ffn_up &&
-           out->ffn_down;
-}
-
-bool load_qwen2_stack(const ModelLoader& m, const std::string& prefix,
-                      int n_layers, std::vector<Qwen2LayerWeights>* out) {
-    out->assign(n_layers, {});
-    for (int i = 0; i < n_layers; ++i) {
-        char buf[64]; std::snprintf(buf, sizeof(buf), "%sblk.%d.", prefix.c_str(), i);
-        if (!load_qwen2_layer(m, buf, &(*out)[i])) {
-            VV_LOG_ERROR("load_qwen2_stack: layer %d incomplete (prefix %s)", i, prefix.c_str());
-            return false;
-        }
-    }
-    return true;
-}
-
-}  // namespace
-
-bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
-    if (!out->loader.load(path)) return false;
-    auto& m = out->loader;
-    // ggml's element-wise ops don't accept mixed f32/f16; promote all small
-    // tensors up front so RMSNorm scales, biases, gammas, scaling buffers and
-    // tiny embeddings work in fp32 even when the gguf is fp16. Matmul weights
-    // (large 2-D tensors) stay f16.
-    m.promote_small_f16_to_f32();
-
-    out->variant = m.get_str("vibevoice.variant", "realtime-0.5b");
-    const bool is_asr      = (out->variant == "asr-7b");
-    const bool is_realtime = (out->variant == "realtime-0.5b");
-    const bool is_15b      = (out->variant == "1.5b");
-
-    auto& c = out->cfg;
-    c.hidden       = m.get_i32 ("vibevoice.hidden");
-    c.n_layers_lm  = m.get_i32 ("vibevoice.n_layers_lm");
-    c.n_layers_tlm = m.get_i32 ("vibevoice.n_layers_tlm");
-    c.n_heads      = m.get_i32 ("vibevoice.n_heads");
-    c.n_kv_heads   = m.get_i32 ("vibevoice.n_kv_heads");
-    c.head_dim     = m.get_i32 ("vibevoice.head_dim");
-    c.vocab_size   = m.get_i32 ("vibevoice.vocab_size");
-    c.rope_theta   = m.get_f32 ("vibevoice.rope_theta",   1.0e6f);
-    c.rms_norm_eps = m.get_f32 ("vibevoice.rms_norm_eps", 1.0e-6f);
-    c.latent       = m.get_i32 ("vibevoice.diffusion.latent",      64);
-    c.head_layers  = m.get_i32 ("vibevoice.diffusion.head_layers",  4);
-    c.ffn_ratio    = m.get_f32 ("vibevoice.diffusion.ffn_ratio",  3.0f);
-    c.vae_dim      = m.get_i32 ("vibevoice.acoustic.vae_dim",      64);
-    c.sample_rate  = m.get_i32 ("vibevoice.sample_rate",        24000);
-
-    // Acoustic decoder config (we only use the decoder side here)
-    c.acoustic.channels   = 1;
-    c.acoustic.vae_dim    = c.vae_dim;
-    c.acoustic.eps        = m.get_f32("vibevoice.acoustic.eps", 1e-5f);
-    auto ratios = m.get_i32_array("vibevoice.acoustic.encoder_ratios");
-    auto depths = m.get_i32_array("vibevoice.acoustic.decoder_depths");
-    if (ratios.empty() || depths.empty()) {
-        VV_LOG_ERROR("vibevoice_load: acoustic ratios/depths missing");
-        return false;
-    }
-    c.acoustic.ratios.assign(ratios.begin(), ratios.end());
-    c.acoustic.depths.assign(depths.begin(), depths.end());
-    c.acoustic.kernel_stem = 7;
-    c.acoustic.kernel_head = 7;
-    c.acoustic.ffn_mult    = 4;
-
-    // ---- LM stacks ----
-    auto& w = out->w;
-    w.lm_tok_embd = m.tensor("lm.tok_embd.weight");
-    if (!w.lm_tok_embd) {
-        VV_LOG_ERROR("vibevoice_load: missing lm.tok_embd.weight");
-        return false;
-    }
-    if (!load_qwen2_stack(m, "lm.",  c.n_layers_lm,  &w.lm_layers))  return false;
-    if (is_realtime) {
-        if (!load_qwen2_stack(m, "tlm.", c.n_layers_tlm, &w.tlm_layers)) return false;
-        w.tlm_output_norm = m.tensor("tlm.output_norm.weight");
-        w.tts_input_types = m.tensor("tts.input_types.weight");
-        if (!w.tlm_output_norm || !w.tts_input_types) {
-            VV_LOG_ERROR("vibevoice_load: missing tlm.output_norm or tts.input_types");
-            return false;
-        }
-    }
-
-    // ---- acoustic connector (always present) ----
-    w.ac_fc1_w = m.tensor("ac.fc1.weight");
-    w.ac_fc1_b = m.tensor("ac.fc1.bias");
-    w.ac_norm  = m.tensor("ac.norm.weight");
-    w.ac_fc2_w = m.tensor("ac.fc2.weight");
-    w.ac_fc2_b = m.tensor("ac.fc2.bias");
-    if (!w.ac_fc1_w || !w.ac_fc2_w) {
-        VV_LOG_ERROR("vibevoice_load: acoustic connector missing");
-        return false;
-    }
-
-    if (is_realtime) {
-        // ---- TTS-specific: EOS classifier + diffusion head + acoustic decoder ----
-        w.eos_fc1_w = m.tensor("eos.fc1.weight");
-        w.eos_fc1_b = m.tensor("eos.fc1.bias");
-        w.eos_fc2_w = m.tensor("eos.fc2.weight");
-        w.eos_fc2_b = m.tensor("eos.fc2.bias");
-        if (!w.eos_fc1_w || !w.eos_fc2_w) {
-            VV_LOG_ERROR("vibevoice_load: eos classifier missing");
-            return false;
-        }
-        DiffusionHeadConfig dhc;
-        dhc.hidden      = c.hidden;
-        dhc.latent      = c.latent;
-        dhc.head_layers = c.head_layers;
-        dhc.ffn_ratio   = c.ffn_ratio;
-        dhc.eps         = c.rms_norm_eps;
-        dhc.freq_size   = 256;
-        if (!load_diffusion_head(m, "dh.", dhc, &w.dh)) return false;
-        if (!load_decoder(m, "at.dec", c.acoustic, &w.at_dec)) return false;
-    }
-
-    if (is_15b) {
-        // ---- 1.5B: single-stack LM + diffusion head + decoder + encoders ----
-        // No EOS classifier (uses LM logits + speech_end token instead).
-        DiffusionHeadConfig dhc;
-        dhc.hidden      = c.hidden;
-        dhc.latent      = c.latent;
-        dhc.head_layers = c.head_layers;
-        dhc.ffn_ratio   = c.ffn_ratio;
-        dhc.eps         = c.rms_norm_eps;
-        dhc.freq_size   = 256;
-        if (!load_diffusion_head(m, "dh.", dhc, &w.dh)) return false;
-        if (!load_decoder(m, "at.dec", c.acoustic, &w.at_dec)) return false;
-        // Single LM stack: stash its final RMSNorm in tlm_output_norm so the
-        // run_qwen2_stack call site can reuse the same hook the realtime path
-        // uses for the upper stack.
-        w.tlm_output_norm = m.tensor("lm.output_norm.weight");
-        if (!w.tlm_output_norm) {
-            VV_LOG_ERROR("vibevoice_load: missing lm.output_norm.weight");
-            return false;
-        }
-        out->lm_head = m.tensor("lm_head.weight");
-        if (!out->lm_head) {
-            VV_LOG_ERROR("vibevoice_load: missing lm_head.weight");
-            return false;
-        }
-    }
-
-    if (is_asr || is_15b) {
-        // ---- ASR-specific: encoders + semantic connector + lm_head ----
-        // Encoder depths are forward order (3,3,3,3,3,3,8) — different from
-        // the (reversed) decoder depths the TTS path uses.
-        AcousticConfig enc_cfg = c.acoustic;
-        auto enc_depths = m.get_i32_array("vibevoice.acoustic.encoder_depths");
-        if (!enc_depths.empty()) enc_cfg.depths.assign(enc_depths.begin(), enc_depths.end());
-
-        if (!load_encoder(m, "at.enc", enc_cfg, &out->at_enc)) {
-            VV_LOG_ERROR("vibevoice_load: acoustic encoder load failed");
-            return false;
-        }
-        // Update the model's acoustic config so callers (e.g. the test) get the
-        // right depths when running encoder_forward.
-        c.acoustic = enc_cfg;
-        // Semantic config (separate ratios/depths possible, but in practice same)
-        out->semantic_vae_dim = m.get_i32("vibevoice.semantic.vae_dim", 128);
-        out->semantic_cfg.channels = 1;
-        out->semantic_cfg.vae_dim  = out->semantic_vae_dim;
-        out->semantic_cfg.eps      = m.get_f32("vibevoice.acoustic.eps", 1e-5f);
-        auto sm_ratios = m.get_i32_array("vibevoice.semantic.encoder_ratios");
-        auto sm_depths = m.get_i32_array("vibevoice.semantic.encoder_depths");
-        if (sm_ratios.empty()) sm_ratios = ratios;
-        if (sm_depths.empty()) sm_depths.assign(c.acoustic.depths.begin(), c.acoustic.depths.end());
-        out->semantic_cfg.ratios.assign(sm_ratios.begin(), sm_ratios.end());
-        out->semantic_cfg.depths.assign(sm_depths.begin(), sm_depths.end());
-        out->semantic_cfg.kernel_stem = 7;
-        out->semantic_cfg.kernel_head = 7;
-        out->semantic_cfg.ffn_mult    = 4;
-        if (!load_encoder(m, "st.enc", out->semantic_cfg, &out->st_enc)) {
-            VV_LOG_ERROR("vibevoice_load: semantic encoder load failed");
-            return false;
-        }
-        out->sc_fc1_w = m.tensor("sc.fc1.weight");
-        out->sc_fc1_b = m.tensor("sc.fc1.bias");
-        out->sc_norm  = m.tensor("sc.norm.weight");
-        out->sc_fc2_w = m.tensor("sc.fc2.weight");
-        out->sc_fc2_b = m.tensor("sc.fc2.bias");
-        out->lm_head  = m.tensor("lm_head.weight");
-        if (!out->sc_fc1_w || !out->sc_fc2_w || !out->lm_head) {
-            VV_LOG_ERROR("vibevoice_load: semantic connector or lm_head missing");
-            return false;
-        }
-        // ASR also has full output_norm
-        if (!w.tlm_output_norm) w.tlm_output_norm = m.tensor("lm.output_norm.weight");
-    }
-
-    // ---- speech scaling buffers (handle fp32 or fp16) ----
-    // Tensors live on the active backend's buffer; read the first scalar
-    // via ggml_backend_tensor_get (memcpy on CPU, DtoH on GPU).
-    auto load_scalar = [](struct ggml_tensor* t) -> float {
-        if (!t) return 0.0f;
-        if (t->type == GGML_TYPE_F32) {
-            float v = 0.0f;
-            ggml_backend_tensor_get(t, &v, 0, sizeof(float));
-            return v;
-        }
-        if (t->type == GGML_TYPE_F16) {
-            ggml_fp16_t h = 0;
-            ggml_backend_tensor_get(t, &h, 0, sizeof(ggml_fp16_t));
-            return ggml_fp16_to_fp32(h);
-        }
-        return 0.0f;
-    };
-    c.speech_scaling = load_scalar(m.tensor("speech.scaling"));
-    c.speech_bias    = load_scalar(m.tensor("speech.bias"));
-
-    VV_LOG_INFO("vibevoice_load: hidden=%d  layers=%d+%d  vocab=%d  scaling=%.4f bias=%.4f",
-                c.hidden, c.n_layers_lm, c.n_layers_tlm, c.vocab_size,
-                static_cast<double>(c.speech_scaling),
-                static_cast<double>(c.speech_bias));
-    return true;
-}
-
-bool vibevoice_voice_load(const std::string&    path,
-                          const VibeVoiceModel& model,
-                          VibeVoiceVoice*       out) {
-    if (!out) return false;
-    static thread_local ModelLoader v_loader;
-    if (!v_loader.load(path)) {
-        VV_LOG_ERROR("voice_load: failed to open %s", path.c_str());
-        return false;
-    }
-    auto& m = v_loader;
-
-    const int hidden    = m.get_i32("voice.hidden");
-    const int head_dim  = m.get_i32("voice.head_dim");
-    const int n_kv      = m.get_i32("voice.n_kv_heads");
-    const int n_lm_l    = m.get_i32("voice.lm.n_layers");
-    const int n_tlm_l   = m.get_i32("voice.tts_lm.n_layers");
-    out->seq_lm  = m.get_i32("voice.lm.seq_len");
-    out->seq_tlm = m.get_i32("voice.tts_lm.seq_len");
-
-    if (hidden != model.cfg.hidden || head_dim != model.cfg.head_dim ||
-        n_kv   != model.cfg.n_kv_heads ||
-        n_lm_l  != model.cfg.n_layers_lm ||
-        n_tlm_l != model.cfg.n_layers_tlm) {
-        VV_LOG_ERROR("voice_load: shape mismatch with model "
-                     "(hidden %d/%d head_dim %d/%d n_kv %d/%d "
-                     "lm_layers %d/%d tlm_layers %d/%d)",
-                     hidden, model.cfg.hidden, head_dim, model.cfg.head_dim,
-                     n_kv, model.cfg.n_kv_heads,
-                     n_lm_l, model.cfg.n_layers_lm,
-                     n_tlm_l, model.cfg.n_layers_tlm);
-        return false;
-    }
-
-    auto load_stack = [&](const char* prefix, int n_layers, int seq_len,
-                          std::vector<LayerKV>* dst) {
-        dst->assign(n_layers, {});
-        const size_t n = static_cast<size_t>(head_dim) * n_kv * seq_len;
-        for (int i = 0; i < n_layers; ++i) {
-            char nk[64], nv[64];
-            std::snprintf(nk, sizeof(nk), "%s.k.%d", prefix, i);
-            std::snprintf(nv, sizeof(nv), "%s.v.%d", prefix, i);
-            struct ggml_tensor* k = m.tensor(nk);
-            struct ggml_tensor* v = m.tensor(nv);
-            if (!k || !v) {
-                VV_LOG_ERROR("voice_load: missing %s or %s", nk, nv);
-                return false;
-            }
-            (*dst)[i].k.assign(n, 0.0f);
-            (*dst)[i].v.assign(n, 0.0f);
-            ggml_backend_tensor_get(k, (*dst)[i].k.data(), 0, sizeof(float) * n);
-            ggml_backend_tensor_get(v, (*dst)[i].v.data(), 0, sizeof(float) * n);
-            (*dst)[i].past_len = seq_len;
-        }
-        return true;
-    };
-    if (!load_stack("voice.lm",     n_lm_l,  out->seq_lm,  &out->kv_lm))  return false;
-    if (!load_stack("voice.tts_lm", n_tlm_l, out->seq_tlm, &out->kv_tlm)) return false;
-
-    struct ggml_tensor* tlm_h = m.tensor("voice.tts_lm.last_hidden");
-    if (!tlm_h) {
-        VV_LOG_ERROR("voice_load: missing voice.tts_lm.last_hidden");
-        return false;
-    }
-    auto last_col = [&](struct ggml_tensor* t, int seq, std::vector<float>* dst) {
-        dst->resize(hidden);
-        ggml_backend_tensor_get(t, dst->data(),
-                                sizeof(float) * static_cast<size_t>(hidden) * (seq - 1),
-                                sizeof(float) * hidden);
-    };
-    last_col(tlm_h, out->seq_tlm, &out->tlm_last_hidden);
-
-    // Optional negative branch (CFG).
-    out->has_neg = m.get_bool("voice.has_neg", false);
-    if (out->has_neg) {
-        out->seq_neg_lm  = m.get_i32("voice.neg_lm.seq_len");
-        out->seq_neg_tlm = m.get_i32("voice.neg_tts_lm.seq_len");
-        if (!load_stack("voice.neg_lm",     n_lm_l,  out->seq_neg_lm,  &out->kv_neg_lm))  out->has_neg = false;
-        if (!load_stack("voice.neg_tts_lm", n_tlm_l, out->seq_neg_tlm, &out->kv_neg_tlm)) out->has_neg = false;
-        struct ggml_tensor* nh = m.tensor("voice.neg_tts_lm.last_hidden");
-        if (out->has_neg && nh) {
-            last_col(nh, out->seq_neg_tlm, &out->neg_tlm_last_hidden);
-        }
-    }
-
-    VV_LOG_INFO("voice_load: %s  lm=%dx%d  tlm=%dx%d  neg=%s",
-                path.c_str(), n_lm_l, out->seq_lm, n_tlm_l, out->seq_tlm,
-                out->has_neg ? "on" : "off");
-    return true;
-}
-
-// ============================================================================
 //  Inference
 // ============================================================================
-
-namespace {
-
 
 // Build & run one forward pass through a Qwen2 stack.
 // `inputs_embeds`: [hidden, n_new_tokens, B=1]
@@ -501,6 +174,8 @@ std::vector<float> run_speech_connector(const VibeVoiceConfig&  cfg,
     ggml_free(ctx);
     return out;
 }
+
+namespace {
 
 // EOS classifier: sigmoid(fc2(relu(fc1(x))))
 float run_eos_classifier(const VibeVoiceConfig&  /*cfg*/,
@@ -714,19 +389,26 @@ bool run_decoder_chunk_streaming(const VibeVoiceConfig&  cfg,
     return true;
 }
 
-// Forward declaration — implementation later in this file.
 namespace {
-int tts_15b_generate(VibeVoiceModel*            model,
-                     const std::string&         text,
-                     const VibeVoiceTTSParams&  p,
-                     std::vector<float>*        samples);
+// Steps and cfg 0 take the model's default: Realtime-0.5B 5 steps at cfg 1.5
+// (as Microsoft's realtime demo; 20 steps garbled numbers on small cfg
+// changes), 1.5B 20 steps at cfg 1.3 (not measured here, upstream's values).
+VibeVoiceTTSParams with_model_defaults(const VibeVoiceModel& m,
+                                       const VibeVoiceTTSParams& p) {
+    const bool is_15b = (m.variant == "1.5b");
+    VibeVoiceTTSParams r = p;
+    if (r.n_diffusion_steps <= 0) r.n_diffusion_steps = is_15b ? 20 : 5;
+    if (r.cfg_scale <= 0.0f)      r.cfg_scale         = is_15b ? 1.3f : 1.5f;
+    return r;
+}
 }
 
 int vibevoice_tts_generate(VibeVoiceModel*           model,
                            const std::string&        text,
-                           const VibeVoiceTTSParams& p,
+                           const VibeVoiceTTSParams& p_in,
                            std::vector<float>*       samples) {
     if (!model || !samples) return -1;
+    VibeVoiceTTSParams p = with_model_defaults(*model, p_in);
 
     // Variant dispatch — the gguf already knows which path it wants;
     // callers don't need a separate entry point per model family.
@@ -742,6 +424,9 @@ int vibevoice_tts_generate(VibeVoiceModel*           model,
 
     // realtime-0.5b: a thin wrapper over the streaming path. One loop, two
     // entry points — batch generate just accumulates every emitted chunk.
+    // Nobody hears the pieces before the end, so the decoder waits for 12
+    // frames per call instead of 6 (fewer, larger decoder calls).
+    if (p.min_decode_frames <= 0) p.min_decode_frames = 12;
     samples->clear();
     return vibevoice_tts_generate_streaming(
         model, text, p,
@@ -753,9 +438,10 @@ int vibevoice_tts_generate(VibeVoiceModel*           model,
 
 int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
                                      const std::string&        text,
-                                     const VibeVoiceTTSParams& p,
+                                     const VibeVoiceTTSParams& p_in,
                                      const vv_pcm_chunk_cb&    on_chunk) {
     if (!model || !on_chunk) return -1;
+    const VibeVoiceTTSParams p = with_model_defaults(*model, p_in);
     if (model->variant == "1.5b") {
         VV_LOG_ERROR("vibevoice_tts_generate_streaming: streaming is only "
                      "supported for realtime-0.5b models");
@@ -844,10 +530,15 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
     const int max_tlm_seq     = (p.voice ? p.voice->seq_tlm    : 0) + n_text + p.max_speech_frames + 32;
     const int max_neg_tlm_seq = (use_cfg ? p.voice->seq_neg_tlm : 0)         + p.max_speech_frames + 32;
 
+    // The cache is F16 where flash attention (run_qwen2_stack's own test)
+    // reads K/V as F16 anyway; F32 otherwise.
+    const ggml_type kv_type = vv::backend_supports_flash_attn()
+                              ? GGML_TYPE_F16 : GGML_TYPE_F32;
     ResidentKV kv_lm, kv_tlm, kv_neg_tlm;
-    if (!kv_lm.init (cfg.n_layers_lm,  hd, n_kv, max_lm_seq))  return -5;
-    if (!kv_tlm.init(cfg.n_layers_tlm, hd, n_kv, max_tlm_seq)) return -5;
-    if (use_cfg && !kv_neg_tlm.init(cfg.n_layers_tlm, hd, n_kv, max_neg_tlm_seq)) return -5;
+    if (!kv_lm.init (cfg.n_layers_lm,  hd, n_kv, max_lm_seq, kv_type))  return -5;
+    if (!kv_tlm.init(cfg.n_layers_tlm, hd, n_kv, max_tlm_seq, kv_type)) return -5;
+    if (use_cfg && !kv_neg_tlm.init(cfg.n_layers_tlm, hd, n_kv, max_neg_tlm_seq,
+                                    kv_type)) return -5;
 
     // Upload voice-prompt KV into the resident buffers. After this the
     // host-side voice->kv_* vectors are no longer touched - the resident
@@ -857,6 +548,14 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
                                 int seq_len) {
         for (size_t li = 0; li < src.size(); ++li) {
             const size_t per = static_cast<size_t>(hd) * n_kv * seq_len;
+            if (dst.k[li]->type == GGML_TYPE_F16) {
+                std::vector<ggml_fp16_t> h(per);
+                ggml_fp32_to_fp16_row(src[li].k.data(), h.data(), static_cast<int64_t>(per));
+                ggml_backend_tensor_set(dst.k[li], h.data(), 0, sizeof(ggml_fp16_t) * per);
+                ggml_fp32_to_fp16_row(src[li].v.data(), h.data(), static_cast<int64_t>(per));
+                ggml_backend_tensor_set(dst.v[li], h.data(), 0, sizeof(ggml_fp16_t) * per);
+                continue;
+            }
             ggml_backend_tensor_set(dst.k[li], src[li].k.data(), 0, sizeof(float) * per);
             ggml_backend_tensor_set(dst.v[li], src[li].v.data(), 0, sizeof(float) * per);
         }
@@ -1027,20 +726,30 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
         // after, so this is the last chunk that reaches the decoder and gets
         // the closing right-pad, matching the single-shot decode.
         const int new_frames = total_frames - decoded_frames;
-        if (new_frames > 0) {
+        // p.min_decode_frames = N decodes only once N new frames are waiting
+        // (or at the end); 0 = every speech window.
+        const int min_decode = p.min_decode_frames;
+        const bool run_ends = finished || (total_frames >= p.max_speech_frames);
+        // The decoder fails on a piece of 24 frames (and N = 19..23 waits for
+        // 24, since frames arrive 6 per window), so waiting frames are decoded
+        // in slices of at most kMaxDecode.
+        constexpr int kMaxDecode = 18;
+        while (new_frames > 0 && decoded_frames < total_frames &&
+               (run_ends || new_frames >= min_decode)) {
+            const int n_slice = std::min(kMaxDecode, total_frames - decoded_frames);
             const size_t base = static_cast<size_t>(decoded_frames) * cfg.latent;
             // scaled = latent / speech_scaling - speech_bias  (mlx-audio order);
             // identical scaling to the former single-shot path, applied per
-            // window. Frame-major [new_frames * latent]; run_decoder_chunk_streaming
+            // window. Frame-major [n_slice * latent]; run_decoder_chunk_streaming
             // applies the ggml-order packing internally.
-            std::vector<float> scaled(static_cast<size_t>(new_frames) * cfg.latent);
+            std::vector<float> scaled(static_cast<size_t>(n_slice) * cfg.latent);
             for (size_t i = 0; i < scaled.size(); ++i) {
                 scaled[i] = all_latents[base + i] / cfg.speech_scaling - cfg.speech_bias;
             }
             const bool is_first = (emitted_windows == 0);
-            const bool is_final = finished || (total_frames >= p.max_speech_frames);
+            const bool is_final = run_ends && (decoded_frames + n_slice == total_frames);
             std::vector<float> win_audio;
-            if (!run_decoder_chunk_streaming(cfg, w, scaled.data(), new_frames,
+            if (!run_decoder_chunk_streaming(cfg, w, scaled.data(), n_slice,
                                              dec_cache, is_first, is_final,
                                              &win_audio)) {
                 VV_LOG_ERROR("run_decoder_chunk_streaming failed at frame %d",
@@ -1048,10 +757,10 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
                 return -11;
             }
             ++emitted_windows;
-            decoded_frames = total_frames;
+            decoded_frames += n_slice;
             if (p.verbose) std::fprintf(stderr,
                 "[tts] window %d: decoded %d frames -> %zu samples (final=%d)\n",
-                emitted_windows, new_frames, win_audio.size(), is_final ? 1 : 0);
+                emitted_windows, n_slice, win_audio.size(), is_final ? 1 : 0);
             if (!on_chunk(win_audio.data(), static_cast<int>(win_audio.size()))) {
                 if (p.verbose) std::fprintf(stderr,
                     "[tts] on_chunk requested abort after %d frames\n", total_frames);
@@ -1071,438 +780,5 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
         total_frames, emitted_windows);
     return 0;
 }
-
-// ============================================================================
-// 1.5B path
-// ============================================================================
-//
-// The 1.5B model is structurally simpler than realtime: a single Qwen2.5-1.5B
-// LM stack feeds the diffusion head directly (no `tts_lm` split, no `eos`
-// classifier, no `tts.input_types` type embedding). Voice cloning is built
-// in: the prompt has placeholder `<|vision_pad|>` tokens whose embeddings are
-// replaced inline with features from the reference audio's at_enc + st_enc
-// + connectors (summed). The LM emits `<|vision_end|>` when it has finished
-// generating speech.
-//
-// Token IDs (from Qwen/Qwen2.5-1.5B vocab; the `VibeVoiceTextTokenizer`
-// repurposes the unused `vision_*` tokens for speech):
-//
-//   speech_start     = <|vision_start|>     = 151652
-//   speech_end       = <|vision_end|>       = 151653
-//   speech_diffusion = <|vision_pad|>       = 151654
-
-namespace {
-
-constexpr int kSpeech15bStartId = 151652;  // <|vision_start|>
-constexpr int kSpeech15bEndId   = 151653;  // <|vision_end|>
-constexpr int kSpeech15bDiffId  = 151654;  // <|vision_pad|>
-constexpr int kSpeech15bImgPadId = 151655; // <|image_pad|> — negative branch
-constexpr int kSpeech15bCompressRatio = 3200;
-
-// Returns true if `text` already contains a "Speaker N:" line marker
-// anywhere — in which case the caller wants the multi-speaker dialog
-// passed through verbatim. Otherwise we wrap the whole thing as a
-// single Speaker 0 line.
-bool text_has_speaker_prefix(const std::string& text) {
-    static const std::regex re(R"(\bSpeaker\s+\d+\s*:)",
-                                std::regex::ECMAScript);
-    return std::regex_search(text, re);
-}
-
-// Build the 1.5B prompt as a literal byte-BPE string. The tokenizer's
-// special-token matching rewrites the bracketed markers into single token
-// IDs (151652 / 151653 / 151654 etc.) while the rest is regular text.
-//
-// Mirrors `VibeVoiceProcessor._create_voice_prompt` +
-// `VibeVoiceProcessor.__call__` from the upstream reference repo —
-// each entry in `vae_tok_lens` is one speaker's reference-audio
-// length (in compressed frames), inserted as a separate
-// "Speaker {i}: <vision_start><vision_pad>×N<vision_end>" block.
-std::string build_prompt_15b(const std::vector<int>& vae_tok_lens,
-                             const std::string& text) {
-    int total_pads = 0;
-    for (int t : vae_tok_lens) total_pads += t;
-
-    std::string out;
-    out.reserve(2048 + total_pads * 16 + text.size());
-    out += " Transform the text provided by various speakers into speech "
-           "output, utilizing the distinct voice of each respective speaker.\n";
-    out += " Voice input:\n";
-    for (size_t i = 0; i < vae_tok_lens.size(); ++i) {
-        out += " Speaker " + std::to_string(i) + ":";
-        out += "<|vision_start|>";
-        for (int j = 0; j < vae_tok_lens[i]; ++j) out += "<|vision_pad|>";
-        out += "<|vision_end|>\n";
-    }
-    out += " Text input:\n";
-    if (text_has_speaker_prefix(text)) {
-        // User already supplied speaker-tagged dialog; pass through.
-        // Each line should begin with " Speaker N:" — we add the
-        // leading space if the user forgot it on the first line.
-        if (!text.empty() && text[0] != ' ') out += ' ';
-        out += text;
-        if (out.empty() || out.back() != '\n') out += "\n";
-    } else {
-        out += " Speaker 0:";
-        out += text;
-        out += "\n";
-    }
-    out += " Speech output:\n";
-    out += "<|vision_start|>";
-    return out;
-}
-
-// Fetch a single row from `tok_embd` (handles fp32 / fp16). Caller passes
-// a destination buffer of `hidden` floats.
-void embed_row(struct ggml_tensor* tok_embd, int id, int hidden, float* dst) {
-    if (tok_embd->type == GGML_TYPE_F32) {
-        const size_t row = sizeof(float) * hidden;
-        ggml_backend_tensor_get(tok_embd, dst,
-                                row * static_cast<size_t>(id), row);
-    } else {
-        // fp16
-        const size_t row = sizeof(ggml_fp16_t) * hidden;
-        std::vector<ggml_fp16_t> staged(hidden);
-        ggml_backend_tensor_get(tok_embd, staged.data(),
-                                row * static_cast<size_t>(id), row);
-        for (int i = 0; i < hidden; ++i) {
-            dst[i] = ggml_fp16_to_fp32(staged[i]);
-        }
-    }
-}
-
-}  // namespace
-
-namespace {
-int tts_15b_generate(VibeVoiceModel*            model,
-                     const std::string&         text,
-                     const VibeVoiceTTSParams&  p,
-                     std::vector<float>*        samples) {
-    if (!model || !samples) return -1;
-    if (model->variant != "1.5b") {
-        VV_LOG_ERROR("tts_15b: model is variant=%s, expected 1.5b",
-                     model->variant.c_str());
-        return -1;
-    }
-    if (!model->tokenizer.vocab_size()) {
-        VV_LOG_ERROR("tts_15b: tokenizer not loaded");
-        return -2;
-    }
-    if (p.ref_audio_paths.empty()) {
-        VV_LOG_ERROR("tts_15b: ref_audio_paths is empty");
-        return -3;
-    }
-
-    const auto& cfg = model->cfg;
-    const auto& w   = model->w;
-    const int hidden = cfg.hidden;
-
-    samples->clear();
-
-    // ---- 1. load + encode each speaker's reference WAV -> features ----
-    // Collected back-to-back into one big speech_features buffer in
-    // speaker order (speaker 0 first, then speaker 1, ...).
-    std::vector<int>   per_speaker_Tc;
-    per_speaker_Tc.reserve(p.ref_audio_paths.size());
-    std::vector<float> speech_features;
-    int                total_Tc = 0;
-
-    for (size_t s = 0; s < p.ref_audio_paths.size(); ++s) {
-        const std::string& ref_wav_path = p.ref_audio_paths[s];
-
-        std::vector<float> ref_audio;
-        if (load_wav_24k_mono(ref_wav_path.c_str(), &ref_audio) != 0 ||
-            ref_audio.empty()) {
-            VV_LOG_ERROR("tts_15b: failed to load reference WAV %zu: %s",
-                         s, ref_wav_path.c_str());
-            return -3;
-        }
-
-        // RMS-normalize to -25 dBFS — same convention the ASR encoder
-        // was trained against.
-        {
-            const float target_dB_FS = -25.0f, eps = 1e-6f;
-            double sq = 0.0;
-            for (float v : ref_audio) sq += static_cast<double>(v) * v;
-            const float rms = static_cast<float>(std::sqrt(sq / std::max<size_t>(ref_audio.size(), 1)));
-            const float target_lin = std::pow(10.0f, target_dB_FS / 20.0f);
-            const float scalar = target_lin / (rms + eps);
-            for (auto& v : ref_audio) v *= scalar;
-            float maxabs = 0.0f;
-            for (float v : ref_audio) maxabs = std::max(maxabs, std::fabs(v));
-            if (maxabs > 1.0f) {
-                const float clip_div = maxabs + eps;
-                for (auto& v : ref_audio) v /= clip_div;
-            }
-        }
-
-        // Acoustic + semantic encoders.
-        std::vector<float> ac_lat, sm_lat;
-        int Tc_a = 0, Tc_s = 0;
-        if (!detail::run_encoder_buf(model->at_enc, cfg.acoustic, ref_audio,
-                                      &ac_lat, &Tc_a)) return -4;
-        if (!detail::run_encoder_buf(model->st_enc, model->semantic_cfg, ref_audio,
-                                      &sm_lat, &Tc_s)) return -4;
-        if (Tc_a != Tc_s) {
-            VV_LOG_ERROR("tts_15b: encoder frame mismatch on speaker %zu (%d vs %d)",
-                         s, Tc_a, Tc_s);
-            return -5;
-        }
-        const int Tc = Tc_a;
-
-        // Connectors -> per-frame [hidden] speech features.
-        auto ac_emb = detail::run_connector(w.ac_fc1_w, w.ac_fc1_b, w.ac_norm,
-                                             w.ac_fc2_w, w.ac_fc2_b,
-                                             ac_lat, cfg.vae_dim, Tc, hidden);
-        auto sm_emb = detail::run_connector(model->sc_fc1_w, model->sc_fc1_b, model->sc_norm,
-                                             model->sc_fc2_w, model->sc_fc2_b,
-                                             sm_lat, model->semantic_vae_dim, Tc, hidden);
-        if (ac_emb.size() != sm_emb.size()
-            || ac_emb.size() != static_cast<size_t>(hidden) * Tc) {
-            VV_LOG_ERROR("tts_15b: connector output size mismatch on speaker %zu", s);
-            return -6;
-        }
-
-        const size_t base = speech_features.size();
-        speech_features.resize(base + static_cast<size_t>(hidden) * Tc);
-        for (size_t i = 0; i < ac_emb.size(); ++i) {
-            speech_features[base + i] = ac_emb[i] + sm_emb[i];
-        }
-
-        per_speaker_Tc.push_back(Tc);
-        total_Tc += Tc;
-        if (p.verbose) std::fprintf(stderr,
-            "[tts_15b] speaker %zu: ref %zu samples -> %d compressed frames\n",
-            s, ref_audio.size(), Tc);
-    }
-
-    // ---- 2. build prompt + tokenize ----
-    const std::string prompt = build_prompt_15b(per_speaker_Tc, text);
-    const auto input_ids = model->tokenizer.encode(prompt);
-    if (input_ids.empty()) {
-        VV_LOG_ERROR("tts_15b: tokenizer returned no tokens");
-        return -7;
-    }
-    const int N = static_cast<int>(input_ids.size());
-
-    std::vector<int> pad_positions;
-    pad_positions.reserve(total_Tc);
-    for (int i = 0; i < N; ++i) {
-        if (input_ids[i] == kSpeech15bDiffId) pad_positions.push_back(i);
-    }
-    if (static_cast<int>(pad_positions.size()) != total_Tc) {
-        VV_LOG_ERROR("tts_15b: prompt has %zu vision_pad tokens, want %d "
-                     "(sum of per-speaker frames; tokenizer mis-decoding?)",
-                     pad_positions.size(), total_Tc);
-        return -8;
-    }
-    if (p.verbose) std::fprintf(stderr,
-        "[tts_15b] prompt %d tokens, %d are speech-pad across %zu speaker(s)\n",
-        N, total_Tc, p.ref_audio_paths.size());
-
-    // ---- 3. embed prompt + splice speech features (in speaker order) ----
-    std::vector<float> embeds(static_cast<size_t>(hidden) * N);
-    for (int t = 0; t < N; ++t) {
-        const int id = input_ids[t];
-        if (id < 0 || id >= cfg.vocab_size) {
-            VV_LOG_ERROR("tts_15b: token id out of range: %d", id);
-            return -9;
-        }
-        embed_row(w.lm_tok_embd, id, hidden, &embeds[hidden * t]);
-    }
-    // pad_positions is in document order, which is also speaker order
-    // (build_prompt_15b emits all of speaker 0's vision_pads first,
-    // then speaker 1's, ...). So the k-th pad gets the k-th feature
-    // row from the concatenated speech_features buffer.
-    for (int k = 0; k < total_Tc; ++k) {
-        const int pos = pad_positions[k];
-        std::memcpy(&embeds[static_cast<size_t>(hidden) * pos],
-                    &speech_features[static_cast<size_t>(hidden) * k],
-                    sizeof(float) * hidden);
-    }
-
-    // ---- 6. resident KV cache + LM prefill ----
-    const int max_seq = N + p.max_speech_frames + 32;
-    ResidentKV kv_lm;
-    if (!kv_lm.init(cfg.n_layers_lm, cfg.head_dim, cfg.n_kv_heads, max_seq)) {
-        VV_LOG_ERROR("tts_15b: resident KV init failed");
-        return -10;
-    }
-
-    std::vector<float> hidden_last;
-    if (!run_qwen2_stack(nullptr, cfg, w.lm_layers, w.tlm_output_norm,
-                         /*past_len=*/0, /*n_new=*/N, embeds.data(),
-                         &kv_lm, /*all_hidden_out=*/nullptr, &hidden_last)) {
-        VV_LOG_ERROR("tts_15b: prefill LM forward failed");
-        return -11;
-    }
-    int lm_pos = N;
-
-    // ---- 6b. negative branch (CFG) ----
-    // Build a parallel LM forward over the SAME prompt structure as
-    // positive, but with each <|vision_pad|> position embedded as
-    // <|image_pad|> instead of as the reference-audio feature. That
-    // keeps the negative LM's hidden-state distribution close to
-    // positive's (same prompt length, same KV depth at each step) so
-    // the diffusion head sees an in-distribution `cond_neg` — just
-    // one without the specific voice/text conditioning.
-    //
-    // (A simpler "single image_pad token" negative — the literal
-    // analog of the streaming model's pre-baked neg_tts_lm state —
-    // collapses for the 1.5B model: its diffusion head was trained
-    // against full-length conditioning hidden states, not the 1-token
-    // state the streaming TLM uses. Mixing v predictions from such a
-    // low-rank baseline produces noise even at cfg_scale=1.05.)
-    //
-    // Empirical sweet spot for cfg_scale on the closed-loop word-recall
-    // benchmark (1.5B Q8_0, samples/2p_argument 5s ref):
-    //   cfg=1.0  -> 100%   (CFG off)
-    //   cfg=1.3  -> 88.9%
-    //   cfg=2.0  -> 100%
-    //   cfg=3.0  -> 100%
-    //   cfg>=5   -> noise / [Music] artifact
-    const bool use_cfg = (p.cfg_scale > 1.0f);
-    ResidentKV         kv_neg;
-    std::vector<float> neg_hidden_last;
-    int                neg_pos = 0;
-    if (use_cfg) {
-        if (!kv_neg.init(cfg.n_layers_lm, cfg.head_dim, cfg.n_kv_heads, max_seq)) {
-            VV_LOG_ERROR("tts_15b: neg KV init failed");
-            return -10;
-        }
-        // Copy positive embeds, then overwrite every vision_pad
-        // position (across all speakers) with the image_pad embedding.
-        std::vector<float> neg_embeds(embeds);
-        std::vector<float> img_pad_embed(hidden);
-        embed_row(w.lm_tok_embd, kSpeech15bImgPadId, hidden, img_pad_embed.data());
-        for (int k = 0; k < total_Tc; ++k) {
-            const int pos = pad_positions[k];
-            std::memcpy(&neg_embeds[static_cast<size_t>(hidden) * pos],
-                        img_pad_embed.data(),
-                        sizeof(float) * hidden);
-        }
-        if (!run_qwen2_stack(nullptr, cfg, w.lm_layers, w.tlm_output_norm,
-                             /*past_len=*/0, /*n_new=*/N, neg_embeds.data(),
-                             &kv_neg, /*all_hidden_out=*/nullptr,
-                             &neg_hidden_last)) {
-            VV_LOG_ERROR("tts_15b: neg prefill failed");
-            return -11;
-        }
-        neg_pos = N;
-        if (p.verbose) std::fprintf(stderr,
-            "[tts_15b] CFG on, scale=%.2f (neg branch prefilled %d tokens)\n",
-            static_cast<double>(p.cfg_scale), N);
-    } else if (p.verbose) {
-        std::fprintf(stderr, "[tts_15b] CFG off (cfg_scale=%.2f)\n",
-                     static_cast<double>(p.cfg_scale));
-    }
-
-    // ---- 7. speech-generation loop ----
-    DPMSolverConfig solver_cfg;
-    solver_cfg.num_train_timesteps = 1000;
-    solver_cfg.num_inference_steps = p.n_diffusion_steps > 0 ? p.n_diffusion_steps : 20;
-    solver_cfg.solver_order        = 2;
-    solver_cfg.lower_order_final   = true;
-    DPMSolverState solver_state;
-    dpm_solver_init(solver_cfg, &solver_state);
-
-    DiffusionHeadConfig dh_cfg;
-    dh_cfg.hidden      = hidden;
-    dh_cfg.latent      = cfg.latent;
-    dh_cfg.head_layers = cfg.head_layers;
-    dh_cfg.ffn_ratio   = cfg.ffn_ratio;
-    dh_cfg.eps         = cfg.rms_norm_eps;
-    dh_cfg.freq_size   = 256;
-
-    std::mt19937 rng(p.seed ? p.seed : std::random_device{}());
-    std::normal_distribution<float> norm(0.0f, 1.0f);
-
-    std::vector<float> all_latents;
-    all_latents.reserve(static_cast<size_t>(p.max_speech_frames) * cfg.latent);
-
-    int  total_frames = 0;
-    bool finished     = false;
-
-    while (!finished && total_frames < p.max_speech_frames) {
-        // 7a. sample one speech latent via DPM-Solver, optionally with CFG.
-        std::vector<float> z(cfg.latent);
-        for (auto& v : z) v = norm(rng);
-
-        std::vector<float> cond(static_cast<size_t>(hidden));
-        std::memcpy(cond.data(), hidden_last.data(), sizeof(float) * hidden);
-
-        std::vector<float> cond_neg;
-        if (use_cfg) cond_neg.assign(neg_hidden_last.begin(), neg_hidden_last.end());
-
-        if (dpm_solver_sample(z, cfg.latent, /*frames=*/1, /*batch=*/1,
-                              cond, hidden,
-                              w.dh, dh_cfg, solver_cfg, solver_state,
-                              cond_neg, p.cfg_scale) != 0) {
-            VV_LOG_ERROR("tts_15b: dpm_solver_sample failed at frame %d", total_frames);
-            return -12;
-        }
-        all_latents.insert(all_latents.end(), z.begin(), z.end());
-
-        // 7b. project latent -> next-step LM input embedding.
-        auto step_embed = run_speech_connector(cfg, w, z.data(), /*batch=*/1);
-
-        // 7c. step LM by 1 position with the speech embedding (positive).
-        if (!run_qwen2_stack(nullptr, cfg, w.lm_layers, w.tlm_output_norm,
-                             lm_pos, /*n_new=*/1, step_embed.data(),
-                             &kv_lm, nullptr, &hidden_last)) {
-            VV_LOG_ERROR("tts_15b: LM step failed at frame %d", total_frames);
-            return -13;
-        }
-        ++lm_pos;
-
-        // 7c'. negative branch sees the same speech embed.
-        if (use_cfg) {
-            if (!run_qwen2_stack(nullptr, cfg, w.lm_layers, w.tlm_output_norm,
-                                 neg_pos, /*n_new=*/1, step_embed.data(),
-                                 &kv_neg, nullptr, &neg_hidden_last)) {
-                VV_LOG_ERROR("tts_15b: neg LM step failed at frame %d", total_frames);
-                return -13;
-            }
-            ++neg_pos;
-        }
-        ++total_frames;
-
-        // 7d. speech-end detection from LM logits.
-        auto logits = detail::lm_head_logits_last(model->lm_head, hidden_last,
-                                                   hidden, cfg.vocab_size);
-        if (static_cast<int>(logits.size()) == cfg.vocab_size) {
-            int   best_id = 0;
-            float best_v  = -std::numeric_limits<float>::infinity();
-            for (int i = 0; i < cfg.vocab_size; ++i) {
-                if (logits[i] > best_v) { best_v = logits[i]; best_id = i; }
-            }
-            if (p.verbose && (total_frames % 8 == 0 || best_id == kSpeech15bEndId)) {
-                std::fprintf(stderr, "[tts_15b] frame %d: argmax=%d (end=%d)\n",
-                             total_frames, best_id, kSpeech15bEndId);
-            }
-            if (best_id == kSpeech15bEndId) {
-                if (p.verbose) std::fprintf(stderr,
-                    "[tts_15b] speech_end at frame %d\n", total_frames);
-                finished = true;
-            }
-        }
-    }
-
-    // ---- 8. decode latents to waveform ----
-    const int n_frames = static_cast<int>(all_latents.size() / cfg.latent);
-    if (n_frames > 0) {
-        std::vector<float> scaled(all_latents.size());
-        for (size_t i = 0; i < all_latents.size(); ++i) {
-            scaled[i] = all_latents[i] / cfg.speech_scaling - cfg.speech_bias;
-        }
-        // `scaled` is per-frame [latent] (frame-major); decode_latent_sequence
-        // applies the ggml-order packing internally.
-        *samples = decode_latent_sequence(cfg, w, scaled.data(), n_frames);
-    }
-    if (p.verbose) std::fprintf(stderr,
-        "[tts_15b] %d frames -> %zu samples\n", n_frames, samples->size());
-    return 0;
-}
-}  // namespace
 
 }  // namespace vv
