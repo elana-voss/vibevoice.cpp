@@ -27,7 +27,6 @@ struct GlobalEngine {
     std::unique_ptr<vv::VibeVoiceModel> asr;
     std::unique_ptr<vv::VibeVoiceVoice> voice;
     std::string                          voice_path_loaded;
-    std::string                          ref_audio_path_loaded;  // 1.5b
     int                                  n_threads = 4;
     std::mutex                           mu;
 };
@@ -143,7 +142,7 @@ int vv_capi_tts(const char*        text,
     p.verbose            = false;
 
     if (is_15b) {
-        // 1.5B path: ref_audio_paths is required (per call or via load).
+        // 1.5B path: ref_audio_paths is required in each call.
         if (n_ref_audio_paths > 0 && ref_audio_paths) {
             for (int i = 0; i < n_ref_audio_paths; ++i) {
                 if (ref_audio_paths[i] && ref_audio_paths[i][0]) {
@@ -151,12 +150,9 @@ int vv_capi_tts(const char*        text,
                 }
             }
         }
-        if (p.ref_audio_paths.empty() && !g.ref_audio_path_loaded.empty()) {
-            p.ref_audio_paths.push_back(g.ref_audio_path_loaded);
-        }
         if (p.ref_audio_paths.empty()) {
             VV_LOG_ERROR("vv_capi_tts: 1.5b model needs at least one "
-                         "ref_audio_paths entry (per-call or via vv_capi_load)");
+                         "ref_audio_paths entry in this call");
             return -2;
         }
     } else {

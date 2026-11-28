@@ -59,7 +59,8 @@ int vv_capi_load(const char* tts_model_path,
 //
 // `voice_path` may be NULL if already supplied to vv_capi_load.
 // n_diffusion_steps == 0 and cfg_scale == 0 -> the default for both models
-// (5 steps, cfg 1.5; cfg 1.0 disables CFG), max_speech_frames == 0 -> the model's own limit,
+// (5 steps, cfg 1.5; cfg 1.0 disables CFG), max_speech_frames == 0 -> the model's own limit
+// (the 1.5B counts steps: speech frames and its start/end tokens),
 // seed == 0 -> 1234 (the default; a caller wanting a random seed passes one).
 int vv_capi_tts(const char*        text,
                 const char*        voice_path,

@@ -183,6 +183,7 @@ struct VibeVoiceTTSParams {
     std::vector<std::string> ref_audio_paths;
 
     // 0: the model's own limit (speech_frame_limit); > 0 overrides it.
+    // The 1.5B counts steps (speech frames and its start/end tokens).
     int      max_speech_frames = 0;
     // 0 = the default for both models: cfg 1.5, 5 steps.
     float    cfg_scale         = 0.0f;
