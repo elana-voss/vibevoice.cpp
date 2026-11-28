@@ -386,6 +386,10 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
 
     // ---- 4. sum into speech_features[Tc, hidden] ----
     std::vector<float> speech_features(static_cast<size_t>(hidden) * Tc);
+    if (ac_embed.size() != speech_features.size() || sm_embed.size() != speech_features.size()) {
+        VV_LOG_ERROR("asr: connectors failed");
+        return -7;
+    }
     for (size_t i = 0; i < speech_features.size(); ++i)
         speech_features[i] = ac_embed[i] + sm_embed[i];
 
@@ -618,6 +622,10 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
 
     for (int step = 0; step < p.max_new_tokens; ++step) {
         auto logits = lm_head_logits_last(model->lm_head, hidden_last, hidden, cfg.vocab_size);
+        if (logits.size() != static_cast<size_t>(cfg.vocab_size)) {
+            VV_LOG_ERROR("asr: lm_head failed at step %d", step);
+            return -10;
+        }
 
         // Repetition penalty (HF GenerationConfig style):
         //   if logit > 0: logit /= penalty

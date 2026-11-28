@@ -345,7 +345,8 @@ struct SpeechFeedback {
         const auto sem_emb = detail::run_connector(m.sc_fc1_w, m.sc_fc1_b, m.sc_norm,
                                                    m.sc_fc2_w, m.sc_fc2_b, sem,
                                                    m.semantic_vae_dim, 1, cfg.hidden);
-        if (sem_emb.size() != embed->size()) return false;
+        const size_t want = static_cast<size_t>(cfg.hidden);
+        if (embed->size() != want || sem_emb.size() != want) return false;
         for (size_t i = 0; i < embed->size(); ++i) (*embed)[i] += sem_emb[i];
         lap(&t0, &ms->connectors);
         return true;

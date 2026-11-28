@@ -174,7 +174,7 @@ std::vector<float> run_speech_connector(const VibeVoiceConfig&  cfg,
 
 namespace {
 
-// EOS classifier: sigmoid(fc2(relu(fc1(x))))
+// EOS classifier: sigmoid(fc2(relu(fc1(x)))); -1 when the graph fails.
 float run_eos_classifier(const VibeVoiceConfig&  /*cfg*/,
                          const VibeVoiceWeights& w,
                          const float*            x_hidden) {
@@ -196,16 +196,15 @@ float run_eos_classifier(const VibeVoiceConfig&  /*cfg*/,
     ggml_build_forward_expand(gf, h);
 
     ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
-    if (!in_buf) { ggml_free(ctx); return 0.0f; }
+    if (!in_buf) { ggml_free(ctx); return -1.0f; }
     ggml_backend_tensor_set(in, x_hidden, 0, sizeof(float) * hidden);
 
     float logit = 0.0f;
-    if (vv::compute_graph(gf)) {
-        ggml_backend_tensor_get(h, &logit, 0, sizeof(float));
-    }
+    const bool ok = vv::compute_graph(gf);
+    if (ok) ggml_backend_tensor_get(h, &logit, 0, sizeof(float));
     ggml_backend_buffer_free(in_buf);
     ggml_free(ctx);
-    return 1.0f / (1.0f + std::exp(-logit));
+    return ok ? 1.0f / (1.0f + std::exp(-logit)) : -1.0f;
 }
 
 // Look up the tts_input_types embedding for a given mask (0=speech, 1=text)
@@ -657,6 +656,10 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
 
         // 5c. Project latent through connector → next-step embedding.
         auto ac_embed = run_speech_connector(cfg, w, z.data(), /*batch=*/1);
+        if (ac_embed.size() != static_cast<size_t>(hidden)) {
+            VV_LOG_ERROR("speech connector failed at frame %d", frame);
+            return -9;
+        }
         // Add tts_input_types[0] (speech type)
         add_input_type_embedding(cfg, w, /*n_tokens=*/1, /*type=*/0, ac_embed.data());
 
@@ -682,6 +685,10 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
             }
 
             const float eos = run_eos_classifier(cfg, w, tlm_hidden_last.data());
+            if (eos < 0.0f) {
+                VV_LOG_ERROR("EOS classifier failed at frame %d", frame);
+                return -10;
+            }
             if (p.verbose && (total_frames % 4 == 0 || eos > 0.5f)) {
                 std::fprintf(stderr, "[tts] frame %d: eos=%.3f, %d latents\n",
                              total_frames, eos,
