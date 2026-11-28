@@ -138,25 +138,47 @@ const char* backend_name() {
     return g_name.c_str();
 }
 
-bool compute_graph(ggml_cgraph* graph) {
-    ggml_backend_t b = backend();
-    if (!b || !graph || !g_gallocr) return false;
-    if (!ggml_gallocr_alloc_graph(g_gallocr, graph)) {
-        VV_LOG_ERROR("backend: gallocr_alloc_graph failed");
+namespace {
+
+// fail_shared_alloc_after's state (tests only; graphs run on one thread).
+int g_allocs_left = -1;  // successes before the failures; -1 = never
+int g_fails_left  = 0;   // failures in a row; a later graph may fit again
+int g_injected    = 0;
+
+// Places `graph` in the shared allocator; false (logged) when it cannot.
+bool shared_alloc(ggml_cgraph* graph) {
+    if (!backend() || !graph || !g_gallocr) return false;
+    if (g_allocs_left > 0) {
+        --g_allocs_left;
+    } else if (g_allocs_left == 0) {
+        if (--g_fails_left <= 0) g_allocs_left = -1;
+        ++g_injected;
+        VV_LOG_ERROR("backend: shared allocator failure injected");
         return false;
     }
-    return ggml_backend_graph_compute(b, graph) == GGML_STATUS_SUCCESS;
-}
-
-bool alloc_graph(ggml_cgraph* graph) {
-    ggml_backend_t b = backend();
-    if (!b || !graph || !g_gallocr) return false;
     if (!ggml_gallocr_alloc_graph(g_gallocr, graph)) {
         VV_LOG_ERROR("backend: gallocr_alloc_graph failed");
         return false;
     }
     return true;
 }
+
+}  // namespace
+
+int fail_shared_alloc_after(int n, int count) {
+    g_allocs_left = n;
+    g_fails_left  = count;
+    const int injected = g_injected;
+    g_injected = 0;
+    return injected;
+}
+
+bool compute_graph(ggml_cgraph* graph) {
+    if (!shared_alloc(graph)) return false;
+    return ggml_backend_graph_compute(backend(), graph) == GGML_STATUS_SUCCESS;
+}
+
+bool alloc_graph(ggml_cgraph* graph) { return shared_alloc(graph); }
 
 bool compute_graph_allocated(ggml_cgraph* graph) {
     ggml_backend_t b = backend();

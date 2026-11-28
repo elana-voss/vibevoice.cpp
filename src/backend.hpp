@@ -57,6 +57,11 @@ bool alloc_graph(ggml_cgraph* graph);
 // so ggml-cuda can reuse its recorded CUDA graph across calls.
 bool compute_graph_allocated(ggml_cgraph* graph);
 
+// Tests only: the shared allocator (compute_graph, alloc_graph) fails after
+// n more successes, `count` calls in a row, then succeeds again; n < 0 never
+// (the default). Returns how many failures it injected since the previous call.
+int fail_shared_alloc_after(int n, int count = 1);
+
 // Allocate all tensors in `ctx` on a buffer compatible with the active
 // backend. Use after building a no_alloc ggml_context: allocate, then
 // memcpy data into each tensor via ggml_backend_tensor_set.
