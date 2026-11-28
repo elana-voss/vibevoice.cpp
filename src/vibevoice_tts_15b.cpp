@@ -409,13 +409,7 @@ int tts_15b_generate(VibeVoiceModel*            model,
     solver_cfg.lower_order_final   = true;
     DPMSolverState solver_state;
     dpm_solver_init(solver_cfg, &solver_state);
-    DiffusionHeadConfig dh_cfg;
-    dh_cfg.hidden      = hidden;
-    dh_cfg.latent      = cfg.latent;
-    dh_cfg.head_layers = cfg.head_layers;
-    dh_cfg.ffn_ratio   = cfg.ffn_ratio;
-    dh_cfg.eps         = cfg.rms_norm_eps;
-    dh_cfg.freq_size   = 256;
+    const DiffusionHeadConfig dh_cfg = diffusion_head_config(cfg);
 
     SpeechFeedback feedback;
     int frames = 0;

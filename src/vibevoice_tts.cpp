@@ -632,13 +632,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
     DPMSolverState solver_state;
     dpm_solver_init(solver_cfg, &solver_state);
 
-    DiffusionHeadConfig dh_cfg;
-    dh_cfg.hidden      = hidden;
-    dh_cfg.latent      = cfg.latent;
-    dh_cfg.head_layers = cfg.head_layers;
-    dh_cfg.ffn_ratio   = cfg.ffn_ratio;
-    dh_cfg.eps         = cfg.rms_norm_eps;
-    dh_cfg.freq_size   = 256;
+    const DiffusionHeadConfig dh_cfg = diffusion_head_config(cfg);
 
     std::mt19937 rng(p.seed ? p.seed : std::random_device{}());
     std::normal_distribution<float> norm(0.0f, 1.0f);

@@ -43,6 +43,12 @@ int main() {
         std::fprintf(stderr, "FAIL: encoder depths not 3-3-3-3-3-3-8\n");
         return 3;
     }
+    // diffusion_head_config.rms_norm_eps (1e-5), not the decoder's (1e-6).
+    if (vv::diffusion_head_config(c).eps != 1.0e-5f) {
+        std::fprintf(stderr, "FAIL: diffusion head eps %g, want 1e-05\n",
+                     static_cast<double>(vv::diffusion_head_config(c).eps));
+        return 8;
+    }
     int bf16 = 0;
     for (const auto& n : mm.loader.tensor_names())
         if (mm.loader.tensor(n)->type == GGML_TYPE_BF16) ++bf16;

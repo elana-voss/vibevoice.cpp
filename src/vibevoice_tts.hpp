@@ -55,6 +55,7 @@ struct VibeVoiceConfig {
     int     latent        = 64;
     int     head_layers   = 4;
     float   ffn_ratio     = 3.0f;
+    float   head_eps      = 1.0e-5f;  // diffusion_head_config.rms_norm_eps
     int     freq_size     = 256;
     // Acoustic decoder
     int     vae_dim       = 64;
@@ -124,6 +125,10 @@ struct VibeVoiceModel {
 };
 
 bool vibevoice_load(const std::string& gguf_path, VibeVoiceModel* out);
+
+// The diffusion head's settings from the model's: its RMSNorm takes the
+// diffusion_head_config's eps, not the decoder's.
+DiffusionHeadConfig diffusion_head_config(const VibeVoiceConfig& cfg);
 
 // A pre-baked voice prompt (system prompt + voice audio prefix) loaded from
 // voice .gguf (huggingface.co/mudler/vibevoice.cpp-models). Without this the orchestrator runs

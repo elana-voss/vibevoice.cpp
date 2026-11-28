@@ -127,11 +127,15 @@ std::string coder_name(std::string_view s, const std::string& out, bool decoder)
 bool int_array(struct gguf_context* g, const char* key, std::vector<int64_t>* out) {
     const int64_t k = gguf_find_key(g, key);
     if (k < 0 || gguf_get_kv_type(g, k) != GGUF_TYPE_ARRAY) return false;
+    const enum gguf_type t = gguf_get_arr_type(g, k);
+    // gguf_get_arr_data aborts on a string array: the type is checked first.
+    if (t != GGUF_TYPE_UINT8 && t != GGUF_TYPE_INT32 && t != GGUF_TYPE_UINT32 &&
+        t != GGUF_TYPE_INT64 && t != GGUF_TYPE_UINT64) return false;
     const size_t n = gguf_get_arr_n(g, k);
     const void* d  = gguf_get_arr_data(g, k);
     out->resize(n);
     for (size_t i = 0; i < n; ++i) {
-        switch (gguf_get_arr_type(g, k)) {
+        switch (t) {
             case GGUF_TYPE_UINT8:  (*out)[i] = static_cast<const uint8_t*>(d)[i];  break;
             case GGUF_TYPE_INT32:  (*out)[i] = static_cast<const int32_t*>(d)[i];  break;
             case GGUF_TYPE_UINT32: (*out)[i] = static_cast<const uint32_t*>(d)[i]; break;
@@ -276,6 +280,7 @@ void settings_from_config(const json& cfg, ForeignLayout* out) {
         out->i32["vibevoice.diffusion.head_layers"] = dh.value("head_layers", 4);
         out->f32["vibevoice.diffusion.ffn_ratio"]   = dh.value("head_ffn_ratio", 3.0f);
         out->i32["vibevoice.diffusion.latent"]      = dh.value("latent_size", 64);
+        out->f32["vibevoice.diffusion.eps"]         = dh.value("rms_norm_eps", 1.0e-5f);
     }
     out->i32["vibevoice.sample_rate"] = 24000;
 }

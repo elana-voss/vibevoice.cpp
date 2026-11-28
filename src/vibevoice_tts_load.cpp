@@ -56,6 +56,17 @@ bool load_qwen2_stack(const ModelLoader& m, const std::string& prefix,
 
 }  // namespace
 
+DiffusionHeadConfig diffusion_head_config(const VibeVoiceConfig& cfg) {
+    DiffusionHeadConfig d;
+    d.hidden      = cfg.hidden;
+    d.latent      = cfg.latent;
+    d.head_layers = cfg.head_layers;
+    d.ffn_ratio   = cfg.ffn_ratio;
+    d.eps         = cfg.head_eps;
+    d.freq_size   = cfg.freq_size;
+    return d;
+}
+
 bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
     if (!out->loader.load(path)) return false;
     auto& m = out->loader;
@@ -86,6 +97,8 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
     c.latent       = m.get_i32 ("vibevoice.diffusion.latent",      64);
     c.head_layers  = m.get_i32 ("vibevoice.diffusion.head_layers",  4);
     c.ffn_ratio    = m.get_f32 ("vibevoice.diffusion.ffn_ratio",  3.0f);
+    // Our own files lack the key: 1e-5 in both models' diffusion_head_config.
+    c.head_eps     = m.get_f32 ("vibevoice.diffusion.eps",       1.0e-5f);
     c.vae_dim      = m.get_i32 ("vibevoice.acoustic.vae_dim",      64);
     c.sample_rate  = m.get_i32 ("vibevoice.sample_rate",        24000);
 
@@ -145,13 +158,7 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
             VV_LOG_ERROR("vibevoice_load: eos classifier missing");
             return false;
         }
-        DiffusionHeadConfig dhc;
-        dhc.hidden      = c.hidden;
-        dhc.latent      = c.latent;
-        dhc.head_layers = c.head_layers;
-        dhc.ffn_ratio   = c.ffn_ratio;
-        dhc.eps         = c.rms_norm_eps;
-        dhc.freq_size   = 256;
+        const DiffusionHeadConfig dhc = diffusion_head_config(c);
         if (!load_diffusion_head(m, "dh.", dhc, &w.dh)) return false;
         if (!load_decoder(m, "at.dec", c.acoustic, &w.at_dec)) return false;
     }
@@ -159,13 +166,7 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
     if (is_15b) {
         // ---- 1.5B: single-stack LM + diffusion head + decoder + encoders ----
         // No EOS classifier (uses LM logits + speech_end token instead).
-        DiffusionHeadConfig dhc;
-        dhc.hidden      = c.hidden;
-        dhc.latent      = c.latent;
-        dhc.head_layers = c.head_layers;
-        dhc.ffn_ratio   = c.ffn_ratio;
-        dhc.eps         = c.rms_norm_eps;
-        dhc.freq_size   = 256;
+        const DiffusionHeadConfig dhc = diffusion_head_config(c);
         if (!load_diffusion_head(m, "dh.", dhc, &w.dh)) return false;
         if (!load_decoder(m, "at.dec", c.acoustic, &w.at_dec)) return false;
         // Single LM stack: stash its final RMSNorm in tlm_output_norm so the
