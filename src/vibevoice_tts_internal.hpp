@@ -6,6 +6,7 @@
 
 #include "vibevoice_tts.hpp"
 
+#include <random>
 #include <string>
 #include <vector>
 
@@ -55,6 +56,18 @@ int tts_15b_generate(VibeVoiceModel*            model,
 // one starts Speaker 0); text without any tag is one Speaker 0 line, its
 // line breaks and runs of space one space each.
 std::string script_lines_15b(const std::string& text);
+
+// One speaker's prompt voice latents from the acoustic encoder's means, as
+// Microsoft's forward_speech_features makes them: the gaussian sample
+// mean + (fix_std / 0.8 * n0) * n_i (one n0 per speaker; no noise when
+// `rng` is null), then (x + bias) * scaling for the acoustic connector.
+void prompt_voice_latents_15b(std::vector<float>* latents, float fix_std,
+                              float scaling, float bias, std::mt19937* rng);
+
+// The next token as Microsoft's generate() picks it: the highest logit of
+// speech_start, speech_end, speech_diffusion and <|endoftext|> only; -1 when
+// the logits do not reach them.
+int pick_speech_token_15b(const std::vector<float>& logits);
 
 }  // namespace vv
 

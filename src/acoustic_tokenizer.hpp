@@ -54,6 +54,7 @@ struct AcousticConfig {
     std::vector<int> ratios;            // e.g. [8,5,5,4,2,2]
     std::vector<int> depths;            // e.g. [3,3,3,3,3,3,8]
     float            eps         = 1e-5f;
+    float            fix_std     = 0.5f;   // the VAE's fixed std (prompt sampling)
     int              kernel_stem = 7;
     int              kernel_head = 7;
     int              ffn_mult    = 4;

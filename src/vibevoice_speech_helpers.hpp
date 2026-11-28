@@ -23,6 +23,13 @@ bool run_encoder_buf(const EncoderWeights& w, const AcousticConfig& cfg,
                      std::vector<float>* latents,
                      int* T_compressed);
 
+// One chunk of a streaming encode: `cache` carries each conv's left context
+// from the chunk before (set cache.is_first_chunk on the first). On success
+// `*latents` holds vae_dim * (*T_compressed) floats.
+bool run_encoder_chunk_streaming(const EncoderWeights& w, const AcousticConfig& cfg,
+                                 const std::vector<float>& audio, StreamingCache& cache,
+                                 std::vector<float>* latents, int* T_compressed);
+
 // Speech connector: y = fc2(rmsnorm(fc1(x))).
 //   x: [latent_dim, T] (column-major / ggml ne[0]=latent_dim, ne[1]=T)
 //   y: [hidden,    T]

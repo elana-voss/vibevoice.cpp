@@ -323,6 +323,11 @@ bool run_encoder_buf(const EncoderWeights& w, const AcousticConfig& cfg,
                      int* T_compressed) {
     return ::vv::run_encoder_buf(w, cfg, audio, latents, T_compressed);
 }
+bool run_encoder_chunk_streaming(const EncoderWeights& w, const AcousticConfig& cfg,
+                                 const std::vector<float>& audio, StreamingCache& cache,
+                                 std::vector<float>* latents, int* T_compressed) {
+    return ::vv::run_encoder_chunk_streaming(w, cfg, audio, cache, latents, T_compressed);
+}
 std::vector<float> run_connector(struct ggml_tensor* fc1_w,
                                  struct ggml_tensor* fc1_b,
                                  struct ggml_tensor* norm_w,

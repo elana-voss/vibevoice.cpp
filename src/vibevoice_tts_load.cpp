@@ -93,6 +93,7 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
     c.acoustic.channels   = 1;
     c.acoustic.vae_dim    = c.vae_dim;
     c.acoustic.eps        = m.get_f32("vibevoice.acoustic.eps", 1e-5f);
+    c.acoustic.fix_std    = m.get_f32("vibevoice.acoustic.fix_std", 0.5f);
     auto ratios = m.get_i32_array("vibevoice.acoustic.encoder_ratios");
     auto depths = m.get_i32_array("vibevoice.acoustic.decoder_depths");
     if (ratios.empty() || depths.empty()) {
