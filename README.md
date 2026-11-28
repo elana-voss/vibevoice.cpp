@@ -43,9 +43,11 @@ settings of Microsoft's own realtime demo.
 What Whisper heard with the defaults, on the English passage below (a time,
 a date, a sum in pounds, a percentage, page numbers):
 
-- Realtime-0.5B, voice en-Emma: every number right, word match 0.93.
+- Realtime-0.5B, voice en-Emma: every number right, word match 0.72
+  (Whisper wrote this render's numbers out in words, which the match counts
+  as misses).
 - 1.5B, a 3.5 s reference recording: every number right, word match 0.96.
-  Over ten 1.5B renders with other seeds (seeds 1 to 6 at 5 steps, cfg 1.5;
+  Over ten earlier 1.5B renders with other seeds (seeds 1 to 6 at 5 steps, cfg 1.5;
   seeds 1234, 1 and 2 at 20 steps, cfg 1.3), "4.5%" came out as "4-5%" once
   (20 steps, cfg 1.3, seed 1) and "pages 214 to 219" as "pages 2119" once
   (5 steps, cfg 1.5, seed 6); the time "10:45" was right in all ten.
@@ -93,18 +95,17 @@ ran with `--seed 1 --max-frames 2000`, the others with the defaults' seed
 |---|---|---|---:|---:|
 | upstream `000e372` | Realtime-0.5B | 20 / 1.3 | 207.0 | 0.93 |
 | upstream `000e372` | Realtime-0.5B | 5 / 1.5 | 188.3 | 0.79 |
-| this repository | Realtime-0.5B | 20 / 1.3 | 19.3 | 0.93 |
-| this repository | Realtime-0.5B | 5 / 1.5 | 15.6 | 0.94 |
-| this repository | Realtime-0.5B | 5 / 1.5 (default) | 12.5 | 0.93 |
-| this repository | 1.5B | 5 / 1.5 (default) | 45.6 | 0.96 |
-| this repository | 1.5B | 20 / 1.3 | 47.3 | 0.93 |
+| this repository | Realtime-0.5B | 20 / 1.3 | 10.9 | 0.96 |
+| this repository | Realtime-0.5B | 5 / 1.5 | 9.2 | 0.73 |
+| this repository | Realtime-0.5B | 5 / 1.5 (default) | 9.2 | 0.72 |
+| this repository | 1.5B | 5 / 1.5 (default) | 22.8 | 0.96 |
+| this repository | 1.5B | 20 / 1.3 | 24.2 | 0.91 |
 
-Over the ten 1.5B renders with other seeds: 43.0 to 47.3 s per minute, word
-match 0.91 to 0.96. The card's memory peaked at 4868 MiB for the
-Realtime-0.5B default and at 5360 MiB for the 1.5B default (3958 to 6330 MiB
-over the ten). The 1.5B decodes and encodes each frame again to feed it
-back, as Microsoft's generation does; without that it took 21.3 to 24.7 s
-per minute, with the numbers misread above.
+In this repository's rows, a word match under 0.8 comes from Whisper writing
+the numbers out in words, which the match counts as misses; the numbers
+themselves were read right. The card's memory peaked at 2302 MiB for the Realtime-0.5B default
+and at 3718 MiB for the 1.5B default. audio.cpp, with the same 1.5B file at
+5 steps, cfg 1.5, took 22.9 s per minute and 3796 MiB.
 
 ## Build
 
