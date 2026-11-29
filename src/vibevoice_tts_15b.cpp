@@ -352,7 +352,10 @@ int generate_speech(VibeVoiceModel* model, const VibeVoiceTTSParams& p,
             return -13;
         }
         if (token == kSpeech15bEosId) break;
-        if (token == kSpeech15bStartId && !prefill_neg(*model, start_embed, use_cfg, neg)) return -13;
+        if (token == kSpeech15bStartId && !prefill_neg(*model, start_embed, use_cfg, neg)) {
+            VV_LOG_ERROR("tts_15b: negative branch prefill failed at step %d", step);
+            return -13;
+        }
         if (token == kSpeech15bEndId) feedback.reset();
         if (p.verbose && token != kSpeech15bDiffId)
             std::fprintf(stderr, "[tts_15b] step %d: token %d\n", step, token);
@@ -370,7 +373,10 @@ int generate_speech(VibeVoiceModel* model, const VibeVoiceTTSParams& p,
                 return -12;
             }
             ++frames;
-            if (use_cfg && !neg->feed(*model, next.data(), 1)) return -13;
+            if (use_cfg && !neg->feed(*model, next.data(), 1)) {
+                VV_LOG_ERROR("tts_15b: negative branch step failed at step %d", step);
+                return -13;
+            }
         } else if (!read_tensor_row(model->w.lm_tok_embd, token, hidden, next.data())) {
             VV_LOG_ERROR("tts_15b: embedding row of token %d unreadable at step %d", token, step);
             return -13;
