@@ -67,6 +67,7 @@ set(VIBEVOICE_SOURCES
     src/dpm_solver.cpp
     src/vibevoice_tts.cpp
     src/vibevoice_tts_15b.cpp
+    src/voice_store.cpp
     src/vibevoice_tts_load.cpp
     src/vibevoice_asr.cpp
 )

@@ -30,6 +30,7 @@
 #include "model_loader.hpp"
 #include "qwen2.hpp"
 #include "tokenizer.hpp"
+#include "voice_store.hpp"
 
 #include <functional>
 #include <memory>
@@ -118,6 +119,9 @@ struct VibeVoiceModel {
     struct ggml_tensor* sc_fc2_w  = nullptr; struct ggml_tensor* sc_fc2_b = nullptr;
     struct ggml_tensor* lm_head   = nullptr;
 
+    // The 1.5B's encoded reference voices, kept while this model is loaded.
+    VoiceStore       voice_store;
+
     VibeVoiceModel() = default;
     VibeVoiceModel(const VibeVoiceModel&) = delete;
     VibeVoiceModel& operator=(const VibeVoiceModel&) = delete;
@@ -176,8 +180,9 @@ struct VibeVoiceTTSParams {
     const VibeVoiceVoice* voice = nullptr;
 
     // 1.5b conditioning: one reference WAV per speaker. Each WAV is
-    // encoded inline through at_enc + st_enc + connectors at synthesis
-    // time and spliced into the prompt's Voice-input block for that
+    // loaded every render and encoded through at_enc + the acoustic
+    // connector (the encoder's means kept in the model's voice_store for
+    // the next render with the same samples) and spliced into the prompt's Voice-input block for that
     // speaker. Ignored when the model is a realtime-0.5b variant.
     //
     // Single-speaker: pass a one-element vector. Multi-speaker: pass

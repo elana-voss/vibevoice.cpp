@@ -1,5 +1,6 @@
 // The VibeVoice 1.5B generator: one Qwen2.5-1.5B stack, voice cloning from
-// reference audio, multi-speaker "Speaker N:" scripts. Split from
+// reference audio (each voice encoded once per loaded model, voice_store.hpp),
+// multi-speaker "Speaker N:" scripts. Split from
 // vibevoice_tts.cpp, which owns the Realtime-0.5B path and calls
 // tts_15b_generate for a 1.5B model: the prompt's prefill there, the
 // token-by-token speech in generate_speech.
@@ -180,7 +181,10 @@ void normalize_voice(std::vector<float>* audio) {
 }
 
 // Step 1: each speaker's reference WAV to [hidden] rows, speaker 0 first.
-int encode_voices(const VibeVoiceModel& model, const VibeVoiceTTSParams& p,
+// The WAV is loaded and normalized every render; the encoder's means come
+// from the model's voice store when these samples were encoded before, and
+// the noise is drawn after, from this render's rng.
+int encode_voices(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
                   std::mt19937* rng, std::vector<int>* per_speaker_Tc,
                   std::vector<float>* features) {
     const auto& cfg = model.cfg;
@@ -197,10 +201,17 @@ int encode_voices(const VibeVoiceModel& model, const VibeVoiceTTSParams& p,
         // The acoustic encoder's means, sampled and scaled as Microsoft's
         // forward_speech_features does, through the acoustic connector only
         // (the semantic encoder does not reach the prompt).
-        std::vector<float> ac_lat;
-        int Tc = 0;
-        if (!detail::run_encoder_buf(model.at_enc, cfg.acoustic, ref_audio, &ac_lat, &Tc))
-            return -4;
+        const auto key = VoiceStore::key_of(ref_audio);
+        VoiceStore::Entry means;
+        const bool stored = model.voice_store.find(key, &means);
+        if (!stored) {
+            if (!detail::run_encoder_buf(model.at_enc, cfg.acoustic, ref_audio,
+                                         &means.ac_lat, &means.Tc))
+                return -4;
+            model.voice_store.put(key, means);
+        }
+        std::vector<float>& ac_lat = means.ac_lat;
+        const int Tc = means.Tc;
         prompt_voice_latents_15b(&ac_lat, cfg.acoustic.fix_std, cfg.speech_scaling,
                                  cfg.speech_bias, rng);
         auto ac_emb = detail::run_connector(w.ac_fc1_w, w.ac_fc1_b, w.ac_norm,
@@ -213,8 +224,8 @@ int encode_voices(const VibeVoiceModel& model, const VibeVoiceTTSParams& p,
         features->insert(features->end(), ac_emb.begin(), ac_emb.end());
         per_speaker_Tc->push_back(Tc);
         if (p.verbose) std::fprintf(stderr,
-            "[tts_15b] speaker %zu: ref %zu samples -> %d compressed frames\n",
-            s, ref_audio.size(), Tc);
+            "[tts_15b] speaker %zu: ref %zu samples -> %d compressed frames%s\n",
+            s, ref_audio.size(), Tc, stored ? " (voice store)" : "");
     }
     return 0;
 }
