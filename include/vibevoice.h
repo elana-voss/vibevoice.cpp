@@ -59,7 +59,6 @@ typedef struct {
 } vv_context_params;
 
 VV_API vv_context_params vv_context_default_params(void);
-VV_API vv_context*       vv_init(const vv_context_params* params);
 VV_API void              vv_free(vv_context* ctx);
 
 /* ---------- audio buffer ---------- */
@@ -76,7 +75,6 @@ VV_API int vv_load_wav(const char* path, vv_audio* out);
 VV_API int vv_save_wav(const char* path, const vv_audio* in);
 
 /* ---------- voices (TTS) ---------- */
-VV_API vv_voice* vv_voice_load(vv_context* ctx, const char* path);
 VV_API void      vv_voice_free(vv_voice* v);
 
 /* ---------- TTS ---------- */
@@ -89,10 +87,6 @@ typedef struct {
 } vv_tts_params;
 
 VV_API vv_tts_params vv_tts_default_params(void);
-VV_API int           vv_tts(vv_context* ctx,
-                            const char* text,
-                            const vv_tts_params* p,
-                            vv_audio* out);
 
 /* ---------- ASR ---------- */
 typedef struct {
@@ -102,12 +96,6 @@ typedef struct {
 } vv_asr_params;
 
 VV_API vv_asr_params vv_asr_default_params(void);
-VV_API int           vv_asr(vv_context* ctx,
-                            const float* samples,
-                            size_t n_samples,
-                            int sample_rate,
-                            const vv_asr_params* p,
-                            char** out_utf8);
 VV_API void          vv_string_free(char* s);
 
 #ifdef __cplusplus

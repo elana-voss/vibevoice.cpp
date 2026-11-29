@@ -1,7 +1,5 @@
-// include/vibevoice.h: default params and the frees of audio and strings.
-// vv_init, vv_voice_load, vv_tts and vv_asr are upstream's placeholders and
-// return null or VV_ERR_NOT_IMPLEMENTED; synthesis and transcription go
-// through include/vibevoice_capi.h.
+// include/vibevoice.h: default params and the frees of audio and strings;
+// synthesis and transcription go through include/vibevoice_capi.h.
 
 #include "common.hpp"
 #include "vibevoice.h"
@@ -39,17 +37,8 @@ vv_asr_params vv_asr_default_params(void) {
     return p;
 }
 
-vv_context* vv_init(const vv_context_params* /*params*/) {
-    VV_LOG_WARN("vv_init: model loading not yet implemented (M1)");
-    return nullptr;
-}
-
 void vv_free(vv_context* /*ctx*/) {}
 
-vv_voice* vv_voice_load(vv_context* /*ctx*/, const char* /*path*/) {
-    VV_LOG_WARN("vv_voice_load: not yet implemented (M5)");
-    return nullptr;
-}
 void vv_voice_free(vv_voice* /*v*/) {}
 
 void vv_audio_free(vv_audio* a) {
@@ -63,22 +52,6 @@ void vv_audio_free(vv_audio* a) {
 
 void vv_string_free(char* s) {
     if (s) std::free(s);
-}
-
-int vv_tts(vv_context* /*ctx*/,
-           const char* /*text*/,
-           const vv_tts_params* /*p*/,
-           vv_audio* /*out*/) {
-    return VV_ERR_NOT_IMPLEMENTED;
-}
-
-int vv_asr(vv_context* /*ctx*/,
-           const float* /*samples*/,
-           size_t /*n_samples*/,
-           int /*sample_rate*/,
-           const vv_asr_params* /*p*/,
-           char** /*out_utf8*/) {
-    return VV_ERR_NOT_IMPLEMENTED;
 }
 
 }  // extern "C"
