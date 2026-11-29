@@ -7,9 +7,8 @@
 // embedded as audiocpp.embedded_files.*). It is translated into the layout
 // our own files have: the short tensor names and the vibevoice.* settings,
 // by the rules of the converter this repo used to ship
-// (scripts/convert_vibevoice_to_gguf.py, removed; in git history).
-
-#include "gguf.h"
+// (scripts/convert_vibevoice_to_gguf.py, removed; in git history). The
+// gguf's keys are read through ModelLoader, which keeps the result.
 
 #include <cstdint>
 #include <string>
@@ -18,6 +17,8 @@
 #include <vector>
 
 namespace vv {
+
+class ModelLoader;
 
 struct ForeignLayout {
     // Per gguf tensor index: our name, or "" for a tensor no rule maps.
@@ -36,7 +37,7 @@ enum class LayoutKind { Native, AudioCpp, Error };
 
 // Native: not an audio.cpp file, `out` untouched. AudioCpp: `out` filled.
 // Error: an audio.cpp file this reader cannot translate (logged).
-LayoutKind read_audiocpp_layout(struct gguf_context* g, ForeignLayout* out);
+LayoutKind read_audiocpp_layout(const ModelLoader& kv, ForeignLayout* out);
 
 // Our name for one Hugging Face tensor name, or "" when no rule matches.
 std::string audiocpp_tensor_name(const std::string& hf);

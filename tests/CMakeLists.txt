@@ -37,6 +37,9 @@ vv_add_test(test_load_realtime)
 vv_add_test(test_load_15b)
 vv_add_test(test_load_audiocpp)
 vv_add_test(test_audiocpp_layout)
+# The layer rule (layers.cmake): each library named only in its wrapper.
+add_test(NAME test_layers COMMAND ${CMAKE_COMMAND}
+         -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.. -P ${CMAKE_CURRENT_SOURCE_DIR}/layers.cmake)
 vv_add_test(test_e2e_tts)
 vv_add_test(test_e2e_asr)
 # Closed-loop TTS→ASR roundtrip. Requires both model gguf files (~16 GB),

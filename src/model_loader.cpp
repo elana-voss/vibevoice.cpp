@@ -25,11 +25,13 @@ static int seek64(FILE* fp, size_t off) {
 
 ModelLoader::ModelLoader() = default;
 
+ModelLoader::ModelLoader(struct gguf_context* borrowed) : gguf_(borrowed), owns_gguf_(false) {}
+
 ModelLoader::~ModelLoader() {
     if (promote_buffer_) ggml_backend_buffer_free(promote_buffer_);
     if (promote_ctx_)    ggml_free(promote_ctx_);
     if (backend_buffer_) ggml_backend_buffer_free(backend_buffer_);
-    if (gguf_)           gguf_free(gguf_);
+    if (gguf_ && owns_gguf_) gguf_free(gguf_);
     if (ctx_)            ggml_free(ctx_);
 }
 
@@ -53,7 +55,7 @@ bool ModelLoader::load(const std::string& path) {
         return false;
     }
 
-    const LayoutKind kind = read_audiocpp_layout(gguf_, &foreign_);
+    const LayoutKind kind = read_audiocpp_layout(*this, &foreign_);
     if (kind == LayoutKind::Error) return false;
 
     const int64_t n = gguf_get_n_tensors(gguf_);
@@ -336,6 +338,56 @@ std::vector<std::string> ModelLoader::get_str_array(const std::string& key) cons
     out.reserve(n);
     for (size_t i = 0; i < n; ++i) {
         const char* s = gguf_get_arr_str(gguf_, k, i);
+        out.emplace_back(s ? s : "");
+    }
+    return out;
+}
+
+bool ModelLoader::has_key(const std::string& key) const {
+    return gguf_ && find_key(gguf_, key) >= 0;
+}
+
+std::vector<int64_t> ModelLoader::get_i64_array(const std::string& key) const {
+    std::vector<int64_t> out;
+    if (!gguf_) return out;
+    const int64_t k = find_key(gguf_, key);
+    if (k < 0 || gguf_get_kv_type(gguf_, k) != GGUF_TYPE_ARRAY) return out;
+    const enum gguf_type t = gguf_get_arr_type(gguf_, k);
+    // gguf_get_arr_data aborts on a string array: the type is checked first.
+    if (t != GGUF_TYPE_UINT8 && t != GGUF_TYPE_INT32 && t != GGUF_TYPE_UINT32 &&
+        t != GGUF_TYPE_INT64 && t != GGUF_TYPE_UINT64) return out;
+    const size_t n = gguf_get_arr_n(gguf_, k);
+    const void*  d = gguf_get_arr_data(gguf_, k);
+    out.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        switch (t) {
+            case GGUF_TYPE_UINT8:  out[i] = static_cast<const uint8_t*>(d)[i];  break;
+            case GGUF_TYPE_INT32:  out[i] = static_cast<const int32_t*>(d)[i];  break;
+            case GGUF_TYPE_UINT32: out[i] = static_cast<const uint32_t*>(d)[i]; break;
+            case GGUF_TYPE_INT64:  out[i] = static_cast<const int64_t*>(d)[i];  break;
+            default: out[i] = static_cast<int64_t>(static_cast<const uint64_t*>(d)[i]); break;
+        }
+    }
+    return out;
+}
+
+std::string ModelLoader::get_bytes(const std::string& key) const {
+    if (!gguf_) return "";
+    const int64_t k = find_key(gguf_, key);
+    if (k < 0 || gguf_get_kv_type(gguf_, k) != GGUF_TYPE_ARRAY) return "";
+    const enum gguf_type t = gguf_get_arr_type(gguf_, k);
+    if (t != GGUF_TYPE_UINT8 && t != GGUF_TYPE_INT8) return "";
+    const auto* d = static_cast<const char*>(gguf_get_arr_data(gguf_, k));
+    return std::string(d, d + gguf_get_arr_n(gguf_, k));
+}
+
+std::vector<std::string> ModelLoader::file_tensor_names() const {
+    std::vector<std::string> out;
+    if (!gguf_) return out;
+    const int64_t n = gguf_get_n_tensors(gguf_);
+    out.reserve(static_cast<size_t>(n));
+    for (int64_t i = 0; i < n; ++i) {
+        const char* s = gguf_get_tensor_name(gguf_, i);
         out.emplace_back(s ? s : "");
     }
     return out;

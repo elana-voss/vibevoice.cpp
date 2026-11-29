@@ -4,6 +4,7 @@
 // No model needed: the header is built in memory.
 
 #include "audiocpp_layout.hpp"
+#include "model_loader.hpp"
 
 #include "gguf.h"
 
@@ -23,7 +24,7 @@ int main() {
     gguf_set_arr_data(g, "audiocpp.embedded_files.data", GGUF_TYPE_UINT8, data, 2);
 
     vv::ForeignLayout layout;
-    const vv::LayoutKind kind = vv::read_audiocpp_layout(g, &layout);
+    const vv::LayoutKind kind = vv::read_audiocpp_layout(vv::ModelLoader(g), &layout);
     gguf_free(g);
     if (kind != vv::LayoutKind::Error) {
         std::fprintf(stderr, "FAIL: string offsets not refused\n");

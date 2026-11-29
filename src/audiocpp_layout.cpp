@@ -1,9 +1,11 @@
 // Translating an audio.cpp VibeVoice GGUF into our layout: tensor names by
 // the removed converter's REWRITES table, settings from the embedded
-// config.json by its config block. nlohmann/json reads the config; it is
-// named only here.
+// config.json by its config block. The gguf is read through ModelLoader's
+// accessors; nlohmann/json reads the config and is named only here (the
+// build's layer check holds both).
 #include "audiocpp_layout.hpp"
 #include "common.hpp"
+#include "model_loader.hpp"
 
 #include "nlohmann/json.hpp"
 
@@ -123,68 +125,18 @@ std::string coder_name(std::string_view s, const std::string& out, bool decoder)
     return "";
 }
 
-// Integer array of any integer element type, widened.
-bool int_array(struct gguf_context* g, const char* key, std::vector<int64_t>* out) {
-    const int64_t k = gguf_find_key(g, key);
-    if (k < 0 || gguf_get_kv_type(g, k) != GGUF_TYPE_ARRAY) return false;
-    const enum gguf_type t = gguf_get_arr_type(g, k);
-    // gguf_get_arr_data aborts on a string array: the type is checked first.
-    if (t != GGUF_TYPE_UINT8 && t != GGUF_TYPE_INT32 && t != GGUF_TYPE_UINT32 &&
-        t != GGUF_TYPE_INT64 && t != GGUF_TYPE_UINT64) return false;
-    const size_t n = gguf_get_arr_n(g, k);
-    const void* d  = gguf_get_arr_data(g, k);
-    out->resize(n);
-    for (size_t i = 0; i < n; ++i) {
-        switch (t) {
-            case GGUF_TYPE_UINT8:  (*out)[i] = static_cast<const uint8_t*>(d)[i];  break;
-            case GGUF_TYPE_INT32:  (*out)[i] = static_cast<const int32_t*>(d)[i];  break;
-            case GGUF_TYPE_UINT32: (*out)[i] = static_cast<const uint32_t*>(d)[i]; break;
-            case GGUF_TYPE_INT64:  (*out)[i] = static_cast<const int64_t*>(d)[i];  break;
-            case GGUF_TYPE_UINT64: (*out)[i] = static_cast<int64_t>(static_cast<const uint64_t*>(d)[i]); break;
-            default: return false;
-        }
-    }
-    return true;
-}
-
-bool str_array(struct gguf_context* g, const char* key, std::vector<std::string>* out) {
-    const int64_t k = gguf_find_key(g, key);
-    if (k < 0 || gguf_get_kv_type(g, k) != GGUF_TYPE_ARRAY ||
-        gguf_get_arr_type(g, k) != GGUF_TYPE_STRING) return false;
-    const size_t n = gguf_get_arr_n(g, k);
-    out->resize(n);
-    for (size_t i = 0; i < n; ++i) {
-        const char* s = gguf_get_arr_str(g, k, i);
-        (*out)[i] = s ? s : "";
-    }
-    return true;
-}
-
-std::string str_value(struct gguf_context* g, const char* key) {
-    const int64_t k = gguf_find_key(g, key);
-    if (k < 0 || gguf_get_kv_type(g, k) != GGUF_TYPE_STRING) return "";
-    const char* s = gguf_get_val_str(g, k);
-    return s ? s : "";
-}
-
 // One embedded file's bytes, "" when absent.
-std::string embedded_file(struct gguf_context* g, const std::string& name) {
-    std::vector<std::string> names;
-    std::vector<int64_t> offsets;
-    const int64_t kd = gguf_find_key(g, "audiocpp.embedded_files.data");
-    if (!str_array(g, "audiocpp.embedded_files.names", &names) ||
-        !int_array(g, "audiocpp.embedded_files.offsets", &offsets) || kd < 0 ||
-        gguf_get_kv_type(g, kd) != GGUF_TYPE_ARRAY) return "";
-    const enum gguf_type dt = gguf_get_arr_type(g, kd);
-    if (dt != GGUF_TYPE_UINT8 && dt != GGUF_TYPE_INT8) return "";
-    const int64_t size = static_cast<int64_t>(gguf_get_arr_n(g, kd));
-    const auto* data = static_cast<const char*>(gguf_get_arr_data(g, kd));
+std::string embedded_file(const ModelLoader& kv, const std::string& name) {
+    const std::vector<std::string> names   = kv.get_str_array("audiocpp.embedded_files.names");
+    const std::vector<int64_t>     offsets = kv.get_i64_array("audiocpp.embedded_files.offsets");
+    const std::string              data    = kv.get_bytes("audiocpp.embedded_files.data");
+    const int64_t size = static_cast<int64_t>(data.size());
     for (size_t i = 0; i < names.size() && i < offsets.size(); ++i) {
         if (names[i] != name) continue;
         const int64_t from = offsets[i];
         const int64_t to   = i + 1 < offsets.size() ? offsets[i + 1] : size;
         if (from < 0 || to < from || to > size) return "";
-        return std::string(data + from, data + to);
+        return data.substr(static_cast<size_t>(from), static_cast<size_t>(to - from));
     }
     return "";
 }
@@ -312,29 +264,29 @@ std::string audiocpp_tensor_name(const std::string& hf) {
     return "";
 }
 
-LayoutKind read_audiocpp_layout(struct gguf_context* g, ForeignLayout* out) {
-    if (str_value(g, "general.architecture") != "audiocpp") return LayoutKind::Native;
-    const std::string family = str_value(g, "audiocpp.model_spec.family");
+LayoutKind read_audiocpp_layout(const ModelLoader& kv, ForeignLayout* out) {
+    if (kv.get_str("general.architecture") != "audiocpp") return LayoutKind::Native;
+    const std::string family = kv.get_str("audiocpp.model_spec.family");
     if (family != "vibevoice") {
         VV_LOG_ERROR("audio.cpp file of family '%s', not VibeVoice", family.c_str());
         return LayoutKind::Error;
     }
 
-    const int64_t n = gguf_get_n_tensors(g);
-    std::vector<std::string> real;
-    if (!str_array(g, "audiocpp.tensor_names", &real) || static_cast<int64_t>(real.size()) != n) {
+    const std::vector<std::string> stored = kv.file_tensor_names();
+    const std::vector<std::string> real   = kv.get_str_array("audiocpp.tensor_names");
+    const int64_t n = static_cast<int64_t>(stored.size());
+    if (!kv.has_key("audiocpp.tensor_names") || static_cast<int64_t>(real.size()) != n) {
         VV_LOG_ERROR("audio.cpp file: audiocpp.tensor_names missing or not one per tensor");
         return LayoutKind::Error;
     }
     out->names.assign(static_cast<size_t>(n), "");
     int unmapped = 0;
     for (int64_t i = 0; i < n; ++i) {
-        const std::string stored = gguf_get_tensor_name(g, i);
         // A long name is stored as _audiocpp.<index>; the others must agree
         // with the array, which shows the array is indexed by position.
-        if (stored.rfind("_audiocpp.", 0) != 0 && stored != real[i]) {
+        if (stored[i].rfind("_audiocpp.", 0) != 0 && stored[i] != real[i]) {
             VV_LOG_ERROR("audio.cpp file: tensor %lld is %s, audiocpp.tensor_names says %s",
-                         static_cast<long long>(i), stored.c_str(), real[i].c_str());
+                         static_cast<long long>(i), stored[i].c_str(), real[i].c_str());
             return LayoutKind::Error;
         }
         out->names[i] = audiocpp_tensor_name(real[i]);
@@ -342,7 +294,7 @@ LayoutKind read_audiocpp_layout(struct gguf_context* g, ForeignLayout* out) {
     }
     if (unmapped > 0) VV_LOG_WARN("audio.cpp file: %d tensors have no use here", unmapped);
 
-    const std::string text = embedded_file(g, "config.json");
+    const std::string text = embedded_file(kv, "config.json");
     if (text.empty()) {
         VV_LOG_ERROR("audio.cpp file: no embedded config.json");
         return LayoutKind::Error;

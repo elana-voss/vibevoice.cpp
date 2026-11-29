@@ -1,9 +1,10 @@
 #ifndef VIBEVOICE_MODEL_LOADER_HPP
 #define VIBEVOICE_MODEL_LOADER_HPP
 
-// Lightweight gguf reader. Wraps ggml's gguf_* API with a name→tensor map
-// and typed metadata accessors. Used by every component that needs to load
-// weights (tokenizer, qwen2, acoustic_tokenizer, diffusion_head, ...).
+// Lightweight gguf reader, the one module that reads gguf (the build's layer
+// check holds it). Wraps ggml's gguf_* API with a name→tensor map and typed
+// metadata accessors. Used by every component that needs to load weights
+// (tokenizer, qwen2, acoustic_tokenizer, diffusion_head, ...).
 // Reads our own files and audio.cpp's VibeVoice files alike (the latter's
 // names and settings translated by audiocpp_layout); BF16 tensors arrive as
 // F32 (small) or F16.
@@ -25,6 +26,9 @@ namespace vv {
 class ModelLoader {
 public:
     ModelLoader();
+    // A reader over a gguf header the caller owns and frees, no tensors
+    // loaded (audiocpp_layout's test reads a header built in memory).
+    explicit ModelLoader(struct gguf_context* borrowed);
     ~ModelLoader();
 
     ModelLoader(const ModelLoader&)            = delete;
@@ -59,6 +63,12 @@ public:
     std::string get_str(const std::string& key, const std::string& def = {}) const;
     std::vector<int32_t> get_i32_array(const std::string& key) const;
     std::vector<std::string> get_str_array(const std::string& key) const;
+    // Empty when absent or wrong-typed, as the ones above.
+    bool                 has_key(const std::string& key) const;
+    std::vector<int64_t> get_i64_array(const std::string& key) const;  // any integer type, widened
+    std::string          get_bytes(const std::string& key) const;      // a UINT8 or INT8 array
+    // The tensor names as the file stores them, by gguf index.
+    std::vector<std::string> file_tensor_names() const;
 
     // Raw access if a caller needs more.
     struct gguf_context* gguf_ctx() const { return gguf_; }
@@ -68,6 +78,7 @@ private:
     static void retype(struct ggml_tensor* t, enum ggml_type type);
 
     struct gguf_context*      gguf_           = nullptr;
+    bool                      owns_gguf_      = true;
     struct ggml_context*      ctx_            = nullptr;  // tensor metadata
     struct ggml_context*      promote_ctx_    = nullptr;  // f32 promoted tensors
     ggml_backend_buffer_t     backend_buffer_ = nullptr;  // owns the actual weight data
