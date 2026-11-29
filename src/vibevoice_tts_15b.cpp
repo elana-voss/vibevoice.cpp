@@ -422,7 +422,7 @@ int tts_15b_generate(VibeVoiceModel*            model,
 
     DPMSolverConfig solver_cfg;
     solver_cfg.num_train_timesteps = 1000;
-    solver_cfg.num_inference_steps = p.n_diffusion_steps > 0 ? p.n_diffusion_steps : 20;
+    solver_cfg.num_inference_steps = p.n_diffusion_steps;  // the caller set the default
     solver_cfg.solver_order        = 2;
     solver_cfg.lower_order_final   = true;
     DPMSolverState solver_state;

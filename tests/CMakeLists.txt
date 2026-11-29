@@ -59,5 +59,5 @@ if(VIBEVOICE_TEST_LARGE)
                          PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 set_tests_properties(test_tokenizer test_sconvt_streaming test_load_realtime test_load_15b
-                     test_e2e_tts test_e2e_asr
+                     test_e2e_tts test_e2e_asr test_load_audiocpp test_alloc_failure
                      PROPERTIES SKIP_RETURN_CODE 77)

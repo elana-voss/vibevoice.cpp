@@ -103,7 +103,7 @@ bool load_block1d(const ModelLoader& m, const std::string& prefix,
 bool load_strided(const ModelLoader& m, const std::string& prefix,
                   StridedConvWeights* out, int stride) {
     // Accept either "<prefix>.kernel" (test fixture) or "<prefix>.weight"
-    // (converter from real safetensors).
+    // (the real model files).
     out->kernel = m.tensor(prefix + ".kernel");
     if (!out->kernel) out->kernel = m.tensor(prefix + ".weight");
     out->bias   = m.tensor(prefix + ".bias");
@@ -119,7 +119,7 @@ bool load_encoder(const ModelLoader& m, const std::string& prefix,
                   const AcousticConfig& cfg, EncoderWeights* out) {
     if (!load_strided(m, prefix + ".stem", &out->stem, /*stride=*/1)) return false;
 
-    // Detect 0-based (test fixture: down_0..N-1) vs 1-based (real converter:
+    // Detect 0-based (test fixture: down_0..N-1) vs 1-based (real model:
     // down_1..N) naming ONCE — based on the LAST index, which only exists
     // in the 1-based scheme. Otherwise iteration 1 in the real model would
     // mis-load `down_1` (which is iteration 0's tensor).
@@ -167,9 +167,9 @@ bool load_decoder(const ModelLoader& m, const std::string& prefix,
 
     // Decoder up-samples are indexed 1..ratios.size() in the upstream layout
     // (upsample_layers[0] is the stem; the strided ones start at index 1).
-    // Our converter mirrors that, so try both naming schemes to stay
+    // The real model files mirror that, so try both naming schemes to stay
     // backward-compatible with the random-init test fixture.
-    // 0-based (test) vs 1-based (real converter) detection — see load_encoder
+    // 0-based (test) vs 1-based (real model) detection — see load_encoder
     // for context. Detect once via the existence of the last-index tensor.
     const bool one_based = [&]() {
         if (cfg.ratios.empty()) return false;

@@ -214,7 +214,7 @@ int main(int argc, char** argv) {
             tensor_target = lm_head_target;
         } else {
             // Match attn vs ffn by the per-block tensor naming convention
-            // used by the convert script (attn_[qkvo] / ffn_[gate|up|down]).
+            // of the model files (attn_[qkvo] / ffn_[gate|up|down]).
             const auto blk_attn = std::regex(R"(^(lm|tlm)\.blk\.\d+\.attn_[qkvo]\.weight$)");
             const auto blk_ffn  = std::regex(R"(^(lm|tlm)\.blk\.\d+\.ffn_(gate|up|down)\.weight$)");
             if (std::regex_match(sname, blk_attn))      tensor_target = attn_target;

@@ -355,9 +355,7 @@ namespace {
 // (Realtime-0.5B as Microsoft's realtime demo, 20 steps garbled numbers on
 // small cfg changes; 1.5B read the numbers at least as often at 5/1.5 as at
 // upstream's 20/1.3).
-VibeVoiceTTSParams with_model_defaults(const VibeVoiceModel& m,
-                                       const VibeVoiceTTSParams& p) {
-    (void)m;  // one default for both variants
+VibeVoiceTTSParams with_model_defaults(const VibeVoiceTTSParams& p) {
     VibeVoiceTTSParams r = p;
     if (r.n_diffusion_steps <= 0) r.n_diffusion_steps = 5;
     if (r.cfg_scale <= 0.0f)      r.cfg_scale         = 1.5f;
@@ -381,7 +379,7 @@ int vibevoice_tts_generate(VibeVoiceModel*           model,
                            const VibeVoiceTTSParams& p_in,
                            std::vector<float>*       samples) {
     if (!model || !samples) return -1;
-    VibeVoiceTTSParams p = with_model_defaults(*model, p_in);
+    VibeVoiceTTSParams p = with_model_defaults(p_in);
 
     // Variant dispatch — the gguf already knows which path it wants;
     // callers don't need a separate entry point per model family.
@@ -414,7 +412,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
                                      const VibeVoiceTTSParams& p_in,
                                      const vv_pcm_chunk_cb&    on_chunk) {
     if (!model || !on_chunk) return -1;
-    const VibeVoiceTTSParams p = with_model_defaults(*model, p_in);
+    const VibeVoiceTTSParams p = with_model_defaults(p_in);
     if (model->variant == "1.5b") {
         VV_LOG_ERROR("vibevoice_tts_generate_streaming: streaming is only "
                      "supported for realtime-0.5b models");
@@ -451,7 +449,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
 
     // ---- 2. embed text via lm.tok_embd ----
     // tok_embd is [hidden, vocab_size] in ggml after gguf load. May be fp32
-    // or fp16 depending on the converter --dtype. Lives on the active
+    // or fp16 depending on the model file. Lives on the active
     // backend's buffer, so each row is fetched via ggml_backend_tensor_get
     // (a memcpy on CPU; a DtoH transfer on CUDA / Metal / Vulkan).
     const int hidden = cfg.hidden;

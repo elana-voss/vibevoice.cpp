@@ -186,4 +186,6 @@ the upstream project. The model weights stay under Microsoft's licence for
 [VibeVoice](https://huggingface.co/microsoft/VibeVoice-Realtime-0.5B).
 The build fetches [libsoxr](https://sourceforge.net/projects/soxr/) 0.1.3, which
 converts a reference voice to 24 kHz; it stays a separate shared library under
-its own licence, the LGPL 2.1.
+its own licence, the LGPL 2.1. It also fetches
+[nlohmann/json](https://github.com/nlohmann/json) 3.12.0 (MIT), compiled into
+the library, which reads the configuration inside audio.cpp's model files.
