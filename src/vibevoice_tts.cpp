@@ -429,10 +429,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
     const int max_tlm_seq     = (p.voice ? p.voice->seq_tlm    : 0) + n_text + max_frames + 32;
     const int max_neg_tlm_seq = (use_cfg ? p.voice->seq_neg_tlm : 0)         + max_frames + 32;
 
-    // The cache is F16 where flash attention (run_qwen2_stack's own test)
-    // reads K/V as F16 anyway; F32 otherwise.
-    const ggml_type kv_type = vv::backend_supports_flash_attn()
-                              ? GGML_TYPE_F16 : GGML_TYPE_F32;
+    const ggml_type kv_type = resident_kv_type();
     ResidentKV kv_lm, kv_tlm, kv_neg_tlm;
     if (!kv_lm.init (cfg.n_layers_lm,  hd, n_kv, max_lm_seq, kv_type))  return -5;
     if (!kv_tlm.init(cfg.n_layers_tlm, hd, n_kv, max_tlm_seq, kv_type)) return -5;

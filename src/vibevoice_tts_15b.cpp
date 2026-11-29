@@ -378,8 +378,10 @@ int tts_15b_generate(VibeVoiceModel*            model,
     // The negative (CFG) branch's cache only when CFG is on.
     const bool use_cfg = p.cfg_scale > 1.0f;
     Branch pos, neg;
-    if (!pos.kv.init(cfg.n_layers_lm, cfg.head_dim, cfg.n_kv_heads, max_seq) ||
-        (use_cfg && !neg.kv.init(cfg.n_layers_lm, cfg.head_dim, cfg.n_kv_heads, max_steps + 32))) {
+    const ggml_type kv_type = resident_kv_type();
+    if (!pos.kv.init(cfg.n_layers_lm, cfg.head_dim, cfg.n_kv_heads, max_seq, kv_type) ||
+        (use_cfg && !neg.kv.init(cfg.n_layers_lm, cfg.head_dim, cfg.n_kv_heads,
+                                 max_steps + 32, kv_type))) {
         VV_LOG_ERROR("tts_15b: resident KV init failed");
         return -10;
     }

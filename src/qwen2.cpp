@@ -43,6 +43,10 @@ struct ggml_tensor* swiglu_ffn(struct ggml_context*     ctx,
 
 // ResidentKV ----------------------------------------------------------------
 
+ggml_type resident_kv_type() {
+    return vv::backend_supports_flash_attn() ? GGML_TYPE_F16 : GGML_TYPE_F32;
+}
+
 bool ResidentKV::init(int n_layers, int hd, int n_kv, int max_seq_in,
                       ggml_type t) {
     free();

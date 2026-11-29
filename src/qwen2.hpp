@@ -75,6 +75,11 @@ struct ResidentKV {
     ~ResidentKV();
 };
 
+// The type a model's cache is kept in: F16 where flash attention (the
+// layer's own test) reads K/V as F16 anyway, so the store rounds as the
+// read's cast did and the output is unchanged; F32 otherwise.
+ggml_type resident_kv_type();
+
 // Build one Qwen2 layer's graph. `x` is [hidden, n_tokens, B]; `pos` is an
 // int32 vector of length n_tokens with ABSOLUTE positions. The layer reads
 // the resident `kv` tensors via views and uses ggml_cpy to write the new
