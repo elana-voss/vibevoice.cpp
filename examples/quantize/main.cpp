@@ -1,7 +1,7 @@
 // vibevoice-quantize — selective tensor quantization tool.
 //
 // Reads a vibevoice gguf, quantizes the LM matmul tensors (attention
-// q/k/v/o + FFN gate/up/down + lm_head, plus optionally tok_embd) to a
+// q/k/v/o + FFN gate/up/down + lm_head; tok_embd stays as the source dtype) to a
 // target ggml_type via ggml_quantize_chunk, leaves everything else as
 // the source dtype, and writes a new gguf.
 //
@@ -61,11 +61,10 @@ const std::vector<std::regex>& quantizable() {
     return v;
 }
 
-bool should_quantize(const std::string& name, bool include_embed) {
+bool should_quantize(const std::string& name) {
     for (const auto& re : quantizable()) {
         if (std::regex_match(name, re)) return true;
     }
-    if (include_embed && name == "lm.tok_embd.weight") return true;
     return false;
 }
 
@@ -106,7 +105,6 @@ std::vector<float> to_f32(const ggml_tensor* t) {
 int main(int argc, char** argv) {
     std::string src, out, type_str = "q4_k";
     std::string attn_type_str, ffn_type_str, lm_head_type_str;
-    bool include_embed = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if      (a == "--src"           && i + 1 < argc) src              = argv[++i];
@@ -115,7 +113,6 @@ int main(int argc, char** argv) {
         else if (a == "--attn-type"     && i + 1 < argc) attn_type_str    = argv[++i];
         else if (a == "--ffn-type"      && i + 1 < argc) ffn_type_str     = argv[++i];
         else if (a == "--lm-head-type"  && i + 1 < argc) lm_head_type_str = argv[++i];
-        else if (a == "--include-embed")                  include_embed = true;
         else if (a == "-h" || a == "--help") {
             std::fprintf(stderr,
                 "usage: %s --src in.gguf --out out.gguf --type <type>\n"
@@ -128,8 +125,7 @@ int main(int argc, char** argv) {
                 "                         lm_head drives speech-end + text logits and is\n"
                 "                         sensitive — for the 1.5B path, e.g.\n"
                 "                         --type q5_k --lm-head-type q8_0 lifts closed-loop\n"
-                "                         recall from 22%% to ~78%%.\n"
-                "  --include-embed   also quantize lm.tok_embd.weight (default: keep at source dtype)\n",
+                "                         recall from 22%% to ~78%%.\n",
                 argv[0]);
             return 0;
         }
@@ -221,7 +217,7 @@ int main(int argc, char** argv) {
             else if (std::regex_match(sname, blk_ffn))  tensor_target = ffn_target;
         }
         const int blk      = ggml_blck_size(tensor_target);
-        const bool wantq   = should_quantize(name, include_embed);
+        const bool wantq   = should_quantize(name);
         const bool can_quant = (st->ne[0] % blk == 0);
         const bool do_quant  = wantq && can_quant;
         if (wantq && !can_quant) {

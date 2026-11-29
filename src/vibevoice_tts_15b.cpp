@@ -372,6 +372,7 @@ int generate_speech(VibeVoiceModel* model, const VibeVoiceTTSParams& p,
             ++frames;
             if (use_cfg && !neg->feed(*model, next.data(), 1)) return -13;
         } else if (!read_tensor_row(model->w.lm_tok_embd, token, hidden, next.data())) {
+            VV_LOG_ERROR("tts_15b: embedding row of token %d unreadable at step %d", token, step);
             return -13;
         }
         if (!pos->feed(*model, next.data(), 1)) {
