@@ -18,6 +18,9 @@
 // Single global lazy-init: the first call to backend() picks one and
 // keeps it for the process lifetime. Pass VIBEVOICE_BACKEND=cpu to
 // force CPU even when GPU backends are available.
+//
+// Also: the shared-buffer allocation helpers and read_tensor_row, the one
+// reader of an F32 or F16 tensor row on the host.
 
 #include "ggml-alloc.h"
 #include "ggml-backend.h"

@@ -1,3 +1,7 @@
+// Speech to text with the ASR-7B: audio through both encoders and their
+// connectors into the Qwen2 stack, decoded greedily to a transcript. Its
+// encoder, connector and LM-head helpers are shared with the speech models
+// through vibevoice_speech_helpers.hpp.
 #include "vibevoice_asr.hpp"
 #include "vibevoice_speech_helpers.hpp"
 #include "backend.hpp"
