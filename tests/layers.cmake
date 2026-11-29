@@ -33,11 +33,11 @@ function(only what regex)
 endfunction()
 
 only(nlohmann "nlohmann" src/audiocpp_layout.cpp)
-only(soxr "soxr\.h|soxr_[a-z]" src/audio_io.cpp)
+only(soxr "soxr\\.h|soxr_[a-z]" src/audio_io.cpp)
 only(dr_wav "dr_wav|drwav" src/audio_io.cpp)
 # gguf's API and types, not a name like gguf_path. The quantizer writes gguf
 # files, which the loader does not; it is the other gguf module.
-only(gguf_ "gguf\.h|(^|[^A-Za-z0-9_])gguf_(init|free|get|set|find|add|write|remove|context|type|kv|buf)"
+only(gguf_ "gguf\\.h|(^|[^A-Za-z0-9_])gguf_(init|free|get|set|find|add|write|remove|context|type|kv|buf)"
      src/model_loader.cpp src/model_loader.hpp examples/quantize/main.cpp)
 
 if(breaches GREATER 0)
