@@ -235,18 +235,10 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
     // Tensors live on the active backend's buffer; read the first scalar
     // via ggml_backend_tensor_get (memcpy on CPU, DtoH on GPU).
     auto load_scalar = [](struct ggml_tensor* t) -> float {
-        if (!t) return 0.0f;
-        if (t->type == GGML_TYPE_F32) {
-            float v = 0.0f;
-            ggml_backend_tensor_get(t, &v, 0, sizeof(float));
-            return v;
-        }
-        if (t->type == GGML_TYPE_F16) {
-            ggml_fp16_t h = 0;
-            ggml_backend_tensor_get(t, &h, 0, sizeof(ggml_fp16_t));
-            return ggml_fp16_to_fp32(h);
-        }
-        return 0.0f;
+        float v = 0.0f;
+        // A missing tensor or another type leaves 0, as it always did.
+        if (t) (void)read_tensor_row(t, 0, 1, &v);
+        return v;
     };
     c.speech_scaling = load_scalar(m.tensor("speech.scaling"));
     c.speech_bias    = load_scalar(m.tensor("speech.bias"));

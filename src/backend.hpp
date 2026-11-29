@@ -71,6 +71,11 @@ int fail_shared_alloc_after(int n, int count = 1);
 // ggml_backend_buffer_free.
 ggml_backend_buffer_t allocate_ctx_tensors(ggml_context* ctx);
 
+// Reads row `row` of `n` elements of an F32 or F16 tensor (row-major in
+// steps of `n`; a scalar is row 0 of 1) into `dst` as floats. False, with
+// `dst` untouched, for another type or a row past the tensor's end.
+bool read_tensor_row(const ggml_tensor* t, int64_t row, int64_t n, float* dst);
+
 // Returns true if the active backend can execute ggml_flash_attn_ext
 // natively (i.e. without per-op CPU fallback that would force HtoD/DtoH
 // copies inside the prefill loop). Result is cached on first call.

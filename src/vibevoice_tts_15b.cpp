@@ -141,25 +141,6 @@ std::string build_prompt_15b(const std::vector<int>& vae_tok_lens,
     return out;
 }
 
-// Fetch a single row from `tok_embd` (handles fp32 / fp16). Caller passes
-// a destination buffer of `hidden` floats.
-void embed_row(struct ggml_tensor* tok_embd, int id, int hidden, float* dst) {
-    if (tok_embd->type == GGML_TYPE_F32) {
-        const size_t row = sizeof(float) * hidden;
-        ggml_backend_tensor_get(tok_embd, dst,
-                                row * static_cast<size_t>(id), row);
-    } else {
-        // fp16
-        const size_t row = sizeof(ggml_fp16_t) * hidden;
-        std::vector<ggml_fp16_t> staged(hidden);
-        ggml_backend_tensor_get(tok_embd, staged.data(),
-                                row * static_cast<size_t>(id), row);
-        for (int i = 0; i < hidden; ++i) {
-            dst[i] = ggml_fp16_to_fp32(staged[i]);
-        }
-    }
-}
-
 }  // namespace
 
 void prompt_voice_latents_15b(std::vector<float>* latents, float fix_std,
@@ -266,8 +247,10 @@ int embed_prompt(const VibeVoiceModel& model, const std::string& text,
             std::memcpy(row, &features[static_cast<size_t>(hidden) * k++], sizeof(float) * hidden);
         } else if (id == kSpeech15bDiffId) {
             ++k;
-        } else {
-            embed_row(model.w.lm_tok_embd, id, hidden, row);
+        } else if (!read_tensor_row(model.w.lm_tok_embd, id, hidden, row)) {
+            VV_LOG_ERROR("tts_15b: lm.tok_embd row %d unreadable (type %d)", id,
+                         static_cast<int>(model.w.lm_tok_embd->type));
+            return -9;
         }
     }
     if (k != total_Tc) {
@@ -407,7 +390,11 @@ int tts_15b_generate(VibeVoiceModel*            model,
     // The negative (CFG) branch is the single speech_start token, prefilled
     // again at each speech_start the LM picks (Microsoft's generate()).
     std::vector<float> start_embed(hidden);
-    embed_row(model->w.lm_tok_embd, kSpeech15bStartId, hidden, start_embed.data());
+    if (!read_tensor_row(model->w.lm_tok_embd, kSpeech15bStartId, hidden, start_embed.data())) {
+        VV_LOG_ERROR("tts_15b: lm.tok_embd unreadable (type %d)",
+                     static_cast<int>(model->w.lm_tok_embd->type));
+        return -11;
+    }
     auto prefill_neg = [&]() {
         neg.pos = 0;
         neg.kv.past_len = 0;
@@ -461,8 +448,8 @@ int tts_15b_generate(VibeVoiceModel*            model,
             ++frames;
             t0 = std::chrono::steady_clock::now();
             if (use_cfg && !neg.feed(*model, next.data(), 1)) return -13;
-        } else {
-            embed_row(model->w.lm_tok_embd, token, hidden, next.data());
+        } else if (!read_tensor_row(model->w.lm_tok_embd, token, hidden, next.data())) {
+            return -13;
         }
         if (!pos.feed(*model, next.data(), 1)) {
             VV_LOG_ERROR("tts_15b: LM step failed at step %d", step);

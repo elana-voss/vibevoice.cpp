@@ -13,6 +13,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace vv {
 
@@ -231,6 +232,21 @@ bool backend_supports_flash_attn() {
                     g_name.c_str());
     });
     return supported;
+}
+
+bool read_tensor_row(const ggml_tensor* t, int64_t row, int64_t n, float* dst) {
+    if (!t || row < 0 || n <= 0 || (row + 1) * n > ggml_nelements(t)) return false;
+    const size_t first = static_cast<size_t>(row) * static_cast<size_t>(n);
+    if (t->type == GGML_TYPE_F32) {
+        ggml_backend_tensor_get(t, dst, sizeof(float) * first, sizeof(float) * n);
+        return true;
+    }
+    if (t->type != GGML_TYPE_F16) return false;
+    std::vector<ggml_fp16_t> staged(static_cast<size_t>(n));
+    ggml_backend_tensor_get(t, staged.data(), sizeof(ggml_fp16_t) * first,
+                            sizeof(ggml_fp16_t) * n);
+    for (int64_t i = 0; i < n; ++i) dst[i] = ggml_fp16_to_fp32(staged[i]);
+    return true;
 }
 
 }  // namespace vv

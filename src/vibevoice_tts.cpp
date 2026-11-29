@@ -214,26 +214,11 @@ void add_input_type_embedding(const VibeVoiceConfig& cfg,
                               int type_id,                // 0 or 1
                               float* x) {
     const int hidden = cfg.hidden;
-    // tts_input_types lives on the active backend's buffer; pull the row
-    // once via ggml_backend_tensor_get into a CPU staging buffer.
-    const size_t row_bytes = (w.tts_input_types->type == GGML_TYPE_F32)
-                             ? sizeof(float) * hidden
-                             : sizeof(ggml_fp16_t) * hidden;
-    std::vector<uint8_t> row(row_bytes);
-    ggml_backend_tensor_get(w.tts_input_types, row.data(),
-                            row_bytes * static_cast<size_t>(type_id),
-                            row_bytes);
-    if (w.tts_input_types->type == GGML_TYPE_F32) {
-        const float* emb = reinterpret_cast<const float*>(row.data());
-        for (int t = 0; t < n_tokens; ++t)
-            for (int i = 0; i < hidden; ++i)
-                x[t * hidden + i] += emb[i];
-    } else if (w.tts_input_types->type == GGML_TYPE_F16) {
-        const ggml_fp16_t* emb = reinterpret_cast<const ggml_fp16_t*>(row.data());
-        for (int t = 0; t < n_tokens; ++t)
-            for (int i = 0; i < hidden; ++i)
-                x[t * hidden + i] += ggml_fp16_to_fp32(emb[i]);
-    }
+    std::vector<float> emb(static_cast<size_t>(hidden));
+    if (!read_tensor_row(w.tts_input_types, type_id, hidden, emb.data())) return;
+    for (int t = 0; t < n_tokens; ++t)
+        for (int i = 0; i < hidden; ++i)
+            x[t * hidden + i] += emb[i];
 }
 
 // Repack per-frame [latent] latents (frame-major, latent-fastest) into the
@@ -437,36 +422,18 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
     const int n_text = static_cast<int>(text_ids.size());
     std::vector<float> text_embeds(static_cast<size_t>(hidden) * n_text);
 
-    if (w.lm_tok_embd->type == GGML_TYPE_F32) {
-        const size_t row = sizeof(float) * hidden;
-        for (int t = 0; t < n_text; ++t) {
-            const int id = text_ids[t];
-            if (id < 0 || id >= cfg.vocab_size) {
-                VV_LOG_ERROR("token id out of range: %d", id);
-                return -5;
-            }
-            ggml_backend_tensor_get(w.lm_tok_embd, &text_embeds[hidden * t],
-                                    row * static_cast<size_t>(id), row);
-        }
-    } else if (w.lm_tok_embd->type == GGML_TYPE_F16) {
-        const size_t row = sizeof(ggml_fp16_t) * hidden;
-        std::vector<ggml_fp16_t> staged(hidden);
-        for (int t = 0; t < n_text; ++t) {
-            const int id = text_ids[t];
-            if (id < 0 || id >= cfg.vocab_size) {
-                VV_LOG_ERROR("token id out of range: %d", id);
-                return -5;
-            }
-            ggml_backend_tensor_get(w.lm_tok_embd, staged.data(),
-                                    row * static_cast<size_t>(id), row);
-            for (int i = 0; i < hidden; ++i) {
-                text_embeds[hidden * t + i] = ggml_fp16_to_fp32(staged[i]);
-            }
-        }
-    } else {
+    if (w.lm_tok_embd->type != GGML_TYPE_F32 && w.lm_tok_embd->type != GGML_TYPE_F16) {
         VV_LOG_ERROR("vibevoice_tts_generate: lm.tok_embd unsupported dtype %d",
                      static_cast<int>(w.lm_tok_embd->type));
         return -4;
+    }
+    for (int t = 0; t < n_text; ++t) {
+        const int id = text_ids[t];
+        if (id < 0 || id >= cfg.vocab_size ||
+            !read_tensor_row(w.lm_tok_embd, id, hidden, &text_embeds[hidden * t])) {
+            VV_LOG_ERROR("token id out of range: %d", id);
+            return -5;
+        }
     }
 
     // CFG parallel state probe (reads from voice prompt).
