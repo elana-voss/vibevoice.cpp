@@ -198,6 +198,10 @@ struct VibeVoiceTTSParams {
     // kDefaultSeed unless set; 0 asks for a random seed.
     uint32_t seed              = kDefaultSeed;
     bool     verbose           = false;
+    // Asked before a render starts and once per speech window (0.5B) or
+    // step (1.5B); true stops it with VV_ERR_CANCELLED and no audio. Empty:
+    // never. It must read no model state and draw no random number.
+    std::function<bool()> cancelled;
 };
 
 // Generate audio for `text`. Dispatches on `model->variant`:

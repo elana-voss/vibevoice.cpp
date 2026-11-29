@@ -318,6 +318,7 @@ int vibevoice_tts_generate(VibeVoiceModel*           model,
                            std::vector<float>*       samples) {
     if (!model || !samples) return -1;
     VibeVoiceTTSParams p = with_model_defaults(p_in);
+    if (p.cancelled && p.cancelled()) return VV_ERR_CANCELLED;  // waited, then cancelled
 
     // Variant dispatch — the gguf already knows which path it wants;
     // callers don't need a separate entry point per model family.
@@ -723,6 +724,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
     // Text and speech windows alternate; once the text is used up, speech
     // windows go on until EOS or the frame cap.
     while (!st.finished && st.total_frames < st.max_frames) {
+        if (p.cancelled && p.cancelled()) return VV_ERR_CANCELLED;
         if (st.text_pos < n_text) {
             rc = run_text_window(*model, p, text_embeds, n_text, st);
             if (rc != 0) return rc;

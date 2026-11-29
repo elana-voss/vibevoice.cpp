@@ -345,6 +345,7 @@ int generate_speech(VibeVoiceModel* model, const VibeVoiceTTSParams& p,
     SpeechFeedback feedback;
     int frames = 0;
     for (int step = 0; step < max_steps; ++step) {
+        if (p.cancelled && p.cancelled()) return VV_ERR_CANCELLED;
         const int token = pick_speech_token_15b(
             detail::lm_head_logits_last(model->lm_head, pos->hidden_last, hidden, cfg.vocab_size));
         if (token < 0) {

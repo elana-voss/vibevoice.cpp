@@ -29,7 +29,9 @@ typedef enum {
     VV_ERR_OUT_OF_MEMORY   = -5,
     VV_ERR_NOT_IMPLEMENTED = -6,
     VV_ERR_TOKENIZER       = -7,
-    VV_ERR_AUDIO           = -8
+    VV_ERR_AUDIO           = -8,
+    /* the caller's cancel callback asked to stop; no audio written */
+    VV_ERR_CANCELLED       = -21
 } vv_status;
 
 /* ---------- logging ---------- */

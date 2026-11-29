@@ -127,10 +127,28 @@ int vv_capi_tts(const char*        text,
                 float              cfg_scale,
                 int                max_speech_frames,
                 uint32_t           seed) {
+    return vv_capi_tts_cancellable(text, voice_path, ref_audio_paths, n_ref_audio_paths,
+                                   dst_wav_path, n_diffusion_steps, cfg_scale,
+                                   max_speech_frames, seed, nullptr, nullptr);
+}
+
+int vv_capi_tts_cancellable(const char*        text,
+                            const char*        voice_path,
+                            const char* const* ref_audio_paths,
+                            int                n_ref_audio_paths,
+                            const char*        dst_wav_path,
+                            int                n_diffusion_steps,
+                            float              cfg_scale,
+                            int                max_speech_frames,
+                            uint32_t           seed,
+                            vv_cancel_cb       cancelled,
+                            void*              user) {
     auto& g = engine();
     std::lock_guard<std::mutex> lk(g.mu);
     if (!g.tts)             return -3;
     if (!text || !dst_wav_path) return -2;
+    // Before the voice: a render cancelled while it waited must not swap it.
+    if (cancelled && cancelled(user)) return VV_ERR_CANCELLED;
 
     const bool is_15b = (g.tts->variant == "1.5b");
 
@@ -140,6 +158,7 @@ int vv_capi_tts(const char*        text,
     p.max_speech_frames  = max_speech_frames;  // <= 0: the model's limit
     p.seed               = seed ? seed : vv::kDefaultSeed;
     p.verbose            = false;
+    if (cancelled) p.cancelled = [cancelled, user] { return cancelled(user) != 0; };
 
     if (is_15b) {
         // 1.5B path: ref_audio_paths is required in each call.
@@ -170,6 +189,10 @@ int vv_capi_tts(const char*        text,
 
     std::vector<float> samples;
     int rc = vv::vibevoice_tts_generate(g.tts.get(), text, p, &samples);
+    if (rc == VV_ERR_CANCELLED) {
+        VV_LOG_INFO("vv_capi_tts: render cancelled");
+        return rc;
+    }
     if (rc != 0) {
         VV_LOG_ERROR("vv_capi_tts: generate rc=%d", rc);
         return rc;

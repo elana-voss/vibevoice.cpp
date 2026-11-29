@@ -72,6 +72,27 @@ int vv_capi_tts(const char*        text,
                 int                max_speech_frames,
                 uint32_t           seed);
 
+// Asked by a render about once per speech window (0.5B) or step (1.5B), and
+// once before it starts: non-zero stops it. It reads no model state and
+// draws no random number, so a render it never stops equals vv_capi_tts's.
+typedef int (*vv_cancel_cb)(void* user);
+
+// vv_capi_tts with a cancel callback (NULL: never cancelled). A cancelled
+// render returns VV_ERR_CANCELLED (-21, vibevoice.h) and writes no WAV; the
+// next render is unaffected. The 1.5B's voice encoding and prefill run
+// uncancelled. vv_capi_tts calls this with NULL.
+int vv_capi_tts_cancellable(const char*        text,
+                            const char*        voice_path,
+                            const char* const* ref_audio_paths,
+                            int                n_ref_audio_paths,
+                            const char*        dst_wav_path,
+                            int                n_diffusion_steps,
+                            float              cfg_scale,
+                            int                max_speech_frames,
+                            uint32_t           seed,
+                            vv_cancel_cb       cancelled,
+                            void*              user);
+
 // Streaming counterpart of vv_capi_tts for the realtime-0.5B model. Each
 // decoded audio window is converted to 24 kHz mono signed-16-bit PCM and handed
 // to `on_pcm` as soon as it is produced. Concatenating every callback's samples
