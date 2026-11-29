@@ -433,7 +433,8 @@ int tts_15b_generate(VibeVoiceModel*            model,
             for (auto& v : z) v = sampler.norm(sampler.rng);
             if (dpm_solver_sample(z, cfg.latent, /*frames=*/1, /*batch=*/1,
                                   pos.hidden_last, hidden, model->w.dh, dh_cfg, sampler.solver,
-                                  sampler.state, neg.hidden_last, p.cfg_scale) != 0 ||
+                                  sampler.state, model->solver_graphs, neg.hidden_last,
+                                  p.cfg_scale) != 0 ||
                 (lap(&t0, &ms.diffusion), !feedback.step(*model, z, samples, &next, &ms))) {
                 VV_LOG_ERROR("tts_15b: speech frame %d failed", frames);
                 return -12;

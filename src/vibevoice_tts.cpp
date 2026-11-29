@@ -552,7 +552,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
         if (dpm_solver_sample(z, cfg.latent, /*frames=*/1, /*batch=*/1,
                               cond, hidden,
                               w.dh, dh_cfg, sampler.solver, sampler.state,
-                              cond_neg, p.cfg_scale) != 0) {
+                              model->solver_graphs, cond_neg, p.cfg_scale) != 0) {
             VV_LOG_ERROR("dpm_solver_sample failed at frame %d", frame);
             return -9;
         }

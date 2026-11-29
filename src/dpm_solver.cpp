@@ -66,7 +66,6 @@ namespace {
 struct PreState {
     ggml_context*          ctx = nullptr;
     ggml_backend_buffer_t  buf = nullptr;
-    const DiffusionHeadWeights* w = nullptr;
     int F = 0;
     std::vector<int> ts;
     ggml_tensor* x = nullptr;     // [latent, F]
@@ -74,13 +73,6 @@ struct PreState {
     ggml_tensor* temb = nullptr;  // [hidden, M]
     HeadPre pre;
 };
-
-// Process-wide lasting state, keyed on the head weights (&w), F and the
-// timesteps; dpm_solver_release frees it when its model is unloaded. Not
-// guarded by a lock: every caller in this repo runs one synthesis at a time
-// (vibevoice_capi.cpp holds g.mu for each call; the CLI is one thread). A C++
-// caller that synthesises on two threads at once must serialise the calls.
-PreState g_pre;
 
 // The M step graphs built once in one lasting context,
 // each with its own first node, so ggml-cuda can capture and reuse them.
@@ -91,74 +83,84 @@ struct GraphState {
     std::vector<ggml_tensor*> y;
 };
 
-GraphState g_graph;
+}  // namespace
 
-void graph_free() {
-    if (g_graph.buf) ggml_backend_buffer_free(g_graph.buf);
-    if (g_graph.ctx) ggml_free(g_graph.ctx);
-    g_graph = GraphState{};
+// The lasting state of one model's head, keyed on F and the timesteps.
+struct DPMSolverGraphs::Impl {
+    PreState   pre;
+    GraphState graph;
+};
+
+namespace {
+
+void graph_free(DPMSolverGraphs::Impl& S) {
+    if (S.graph.buf) ggml_backend_buffer_free(S.graph.buf);
+    if (S.graph.ctx) ggml_free(S.graph.ctx);
+    S.graph = GraphState{};
 }
 
-void pre_free() {
-    graph_free();
-    if (g_pre.buf) ggml_backend_buffer_free(g_pre.buf);
-    if (g_pre.ctx) ggml_free(g_pre.ctx);
-    g_pre = PreState{};
+void pre_free(DPMSolverGraphs::Impl& S) {
+    graph_free(S);
+    if (S.pre.buf) ggml_backend_buffer_free(S.pre.buf);
+    if (S.pre.ctx) ggml_free(S.pre.ctx);
+    S.pre = PreState{};
 }
 
-bool graph_ensure(const DiffusionHeadWeights& w, const DiffusionHeadConfig& cfg, int M) {
-    if (g_graph.ctx) return true;
+bool graph_ensure(DPMSolverGraphs::Impl& S, const DiffusionHeadWeights& w,
+                  const DiffusionHeadConfig& cfg, int M) {
+    if (S.graph.ctx) return true;
     ggml_init_params p{};
     p.mem_size = static_cast<size_t>(M) * (ggml_tensor_overhead() * 256 + ggml_graph_overhead());
     p.no_alloc = true;
-    g_graph.ctx = ggml_init(p);
-    if (!g_graph.ctx) { g_graph = GraphState{}; return false; }
+    S.graph.ctx = ggml_init(p);
+    if (!S.graph.ctx) { S.graph = GraphState{}; return false; }
     for (int i = 0; i < M; ++i) {
-        ggml_tensor* y = diffusion_head_forward_pre(g_graph.ctx, g_pre.x, g_pre.pre, i, w, cfg);
-        ggml_cgraph* gf = ggml_new_graph(g_graph.ctx);
+        ggml_tensor* y = diffusion_head_forward_pre(S.graph.ctx, S.pre.x, S.pre.pre, i, w, cfg);
+        ggml_cgraph* gf = ggml_new_graph(S.graph.ctx);
         ggml_build_forward_expand(gf, y);
-        g_graph.gf.push_back(gf);
-        g_graph.y.push_back(y);
+        S.graph.gf.push_back(gf);
+        S.graph.y.push_back(y);
     }
-    g_graph.buf = vv::allocate_ctx_tensors(g_graph.ctx);
-    if (!g_graph.buf) { graph_free(); return false; }
+    S.graph.buf = vv::allocate_ctx_tensors(S.graph.ctx);
+    if (!S.graph.buf) { graph_free(S); return false; }
     return true;
 }
 
-bool pre_ensure(const DiffusionHeadWeights& w, const DiffusionHeadConfig& cfg,
+bool pre_ensure(DPMSolverGraphs::Impl& S, const DiffusionHeadWeights& w,
+                const DiffusionHeadConfig& cfg,
                 int latent, int F, const DPMSolverState& state, int M) {
     std::vector<int> ts(state.timesteps.begin(), state.timesteps.begin() + M);
-    if (g_pre.ctx && g_pre.w == &w && g_pre.F == F && g_pre.ts == ts) return true;
-    pre_free();
+    if (S.pre.ctx && S.pre.F == F && S.pre.ts == ts) return true;
+    pre_free(S);
 
     const int h = cfg.hidden;
     const size_t L = w.layers.size();
     ggml_init_params p{};
     p.mem_size = ggml_tensor_overhead() * (3 * (L + 1) + 8);
     p.no_alloc = true;
-    g_pre.ctx  = ggml_init(p);
-    if (!g_pre.ctx) return false;
-    g_pre.x    = ggml_new_tensor_2d(g_pre.ctx, GGML_TYPE_F32, latent, F);
-    g_pre.cond = ggml_new_tensor_2d(g_pre.ctx, GGML_TYPE_F32, h, F);
-    g_pre.temb = ggml_new_tensor_2d(g_pre.ctx, GGML_TYPE_F32, h, M);
+    S.pre.ctx  = ggml_init(p);
+    if (!S.pre.ctx) return false;
+    S.pre.x    = ggml_new_tensor_2d(S.pre.ctx, GGML_TYPE_F32, latent, F);
+    S.pre.cond = ggml_new_tensor_2d(S.pre.ctx, GGML_TYPE_F32, h, F);
+    S.pre.temb = ggml_new_tensor_2d(S.pre.ctx, GGML_TYPE_F32, h, M);
     for (size_t l = 0; l <= L; ++l) {
-        g_pre.pre.shift.push_back(ggml_new_tensor_3d(g_pre.ctx, GGML_TYPE_F32, h, F, M));
-        g_pre.pre.nscale.push_back(ggml_new_tensor_3d(g_pre.ctx, GGML_TYPE_F32, h, F, M));
-        g_pre.pre.gate.push_back(l < L ? ggml_new_tensor_3d(g_pre.ctx, GGML_TYPE_F32, h, F, M)
+        S.pre.pre.shift.push_back(ggml_new_tensor_3d(S.pre.ctx, GGML_TYPE_F32, h, F, M));
+        S.pre.pre.nscale.push_back(ggml_new_tensor_3d(S.pre.ctx, GGML_TYPE_F32, h, F, M));
+        S.pre.pre.gate.push_back(l < L ? ggml_new_tensor_3d(S.pre.ctx, GGML_TYPE_F32, h, F, M)
                                        : nullptr);
     }
-    g_pre.buf = vv::allocate_ctx_tensors(g_pre.ctx);
-    if (!g_pre.buf) { pre_free(); return false; }
+    S.pre.buf = vv::allocate_ctx_tensors(S.pre.ctx);
+    if (!S.pre.buf) { pre_free(S); return false; }
 
     // t_emb once per step value per run
     ggml_init_params tp{};
     tp.mem_size = ggml_tensor_overhead() * 16 + ggml_graph_overhead();
     tp.no_alloc = true;
     ggml_context* tctx = ggml_init(tp);
-    if (!tctx) { pre_free(); return false; }
+    if (!tctx) { pre_free(S); return false; }
     ggml_tensor* tsin = ggml_new_tensor_2d(tctx, GGML_TYPE_F32, cfg.freq_size, M);
     ggml_backend_buffer_t tbuf = vv::allocate_ctx_tensors(tctx);
-    if (!tbuf) { ggml_free(tctx); pre_free(); return false; }
+    if (!tbuf) { ggml_free(tctx); pre_free(S); return false; }
     std::vector<float> tv(static_cast<size_t>(cfg.freq_size) * M);
     for (int i = 0; i < M; ++i) {
         timestep_sinusoidal(static_cast<float>(ts[i]), cfg.freq_size,
@@ -166,47 +168,48 @@ bool pre_ensure(const DiffusionHeadWeights& w, const DiffusionHeadConfig& cfg,
     }
     ggml_backend_tensor_set(tsin, tv.data(), 0, sizeof(float) * tv.size());
     ggml_cgraph* gf = ggml_new_graph(tctx);
-    ggml_build_forward_expand(gf, ggml_cpy(tctx, head_temb(tctx, tsin, w), g_pre.temb));
+    ggml_build_forward_expand(gf, ggml_cpy(tctx, head_temb(tctx, tsin, w), S.pre.temb));
     const bool ok = vv::compute_graph(gf);
     ggml_backend_buffer_free(tbuf);
     ggml_free(tctx);
-    if (!ok) { pre_free(); return false; }
-    g_pre.w  = &w;
-    g_pre.F  = F;
-    g_pre.ts = ts;
+    if (!ok) { pre_free(S); return false; }
+    S.pre.F  = F;
+    S.pre.ts = ts;
     return true;
 }
 
 // The conditioning part of one frame for all steps.
-bool pre_frame(const DiffusionHeadWeights& w, const DiffusionHeadConfig& cfg,
+bool pre_frame(DPMSolverGraphs::Impl& S, const DiffusionHeadWeights& w,
+               const DiffusionHeadConfig& cfg,
                const std::vector<float>& cond) {
-    ggml_backend_tensor_set(g_pre.cond, cond.data(), 0, sizeof(float) * cond.size());
+    ggml_backend_tensor_set(S.pre.cond, cond.data(), 0, sizeof(float) * cond.size());
     ggml_init_params p{};
     p.mem_size = ggml_tensor_overhead() * 256 + ggml_graph_overhead();
     p.no_alloc = true;
     ggml_context* ctx = ggml_init(p);
     if (!ctx) return false;
     ggml_cgraph* gf = ggml_new_graph(ctx);
-    head_pre_build(ctx, gf, g_pre.cond, g_pre.temb, w, cfg, g_pre.pre);
+    head_pre_build(ctx, gf, S.pre.cond, S.pre.temb, w, cfg, S.pre.pre);
     const bool ok = vv::compute_graph(gf);
     ggml_free(ctx);
     return ok;
 }
 
 // Step `step` through its lasting graph.
-bool pre_step_graph(const std::vector<float>& noisy, int step, std::vector<float>* v) {
-    ggml_backend_tensor_set(g_pre.x, noisy.data(), 0, sizeof(float) * noisy.size());
-    if (!vv::compute_graph_allocated(g_graph.gf[step])) return false;
+bool pre_step_graph(DPMSolverGraphs::Impl& S, const std::vector<float>& noisy, int step,
+                    std::vector<float>* v) {
+    ggml_backend_tensor_set(S.pre.x, noisy.data(), 0, sizeof(float) * noisy.size());
+    if (!vv::compute_graph_allocated(S.graph.gf[step])) return false;
     v->assign(noisy.size(), 0.0f);
-    ggml_backend_tensor_get(g_graph.y[step], v->data(), 0, sizeof(float) * noisy.size());
+    ggml_backend_tensor_get(S.graph.y[step], v->data(), 0, sizeof(float) * noisy.size());
     return true;
 }
 
 }  // namespace
 
-void dpm_solver_release(const DiffusionHeadWeights* w) {
-    if (!w || g_pre.w == w || !g_pre.w) pre_free();
-}
+DPMSolverGraphs::DPMSolverGraphs() : impl_(std::make_unique<Impl>()) {}
+
+DPMSolverGraphs::~DPMSolverGraphs() { pre_free(*impl_); }
 
 int dpm_solver_sample(std::vector<float>&         x,
                       int                         latent,
@@ -218,6 +221,7 @@ int dpm_solver_sample(std::vector<float>&         x,
                       const DiffusionHeadConfig&  head_cfg,
                       const DPMSolverConfig&      solver_cfg,
                       const DPMSolverState&       state,
+                      DPMSolverGraphs&            graphs,
                       const std::vector<float>&   cond_neg,
                       float                       cfg_scale) {
     if (batch != 1) {
@@ -245,9 +249,10 @@ int dpm_solver_sample(std::vector<float>&         x,
     const int F_pre = use_cfg ? frames * 2 : frames;
     std::vector<float> c_pre(cond);
     if (use_cfg) c_pre.insert(c_pre.end(), cond_neg.begin(), cond_neg.end());
-    if (!pre_ensure(w, head_cfg, latent, F_pre, state, M)) return 3;
-    if (!pre_frame(w, head_cfg, c_pre)) return 3;
-    if (!graph_ensure(w, head_cfg, M)) return 3;
+    DPMSolverGraphs::Impl& S = graphs.impl();
+    if (!pre_ensure(S, w, head_cfg, latent, F_pre, state, M)) return 3;
+    if (!pre_frame(S, w, head_cfg, c_pre)) return 3;
+    if (!graph_ensure(S, w, head_cfg, M)) return 3;
 
     for (int i = 0; i < M; ++i) {
         const int t = state.timesteps[i];
@@ -265,7 +270,7 @@ int dpm_solver_sample(std::vector<float>&         x,
         std::vector<float> x2(x);
         if (use_cfg) x2.insert(x2.end(), x.begin(), x.end());
         std::vector<float> v;
-        if (!pre_step_graph(x2, i, &v)) return 3;
+        if (!pre_step_graph(S, x2, i, &v)) return 3;
         if (use_cfg) {
             // v_cfg = v_neg + cfg_scale * (v_pos - v_neg)
             for (size_t k = 0; k < n_el; ++k) v[k] = v[n_el + k] + cfg_scale * (v[k] - v[n_el + k]);

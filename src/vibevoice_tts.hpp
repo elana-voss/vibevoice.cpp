@@ -102,6 +102,7 @@ struct VibeVoiceModel {
     ModelLoader      loader;
     VibeVoiceConfig  cfg;
     VibeVoiceWeights w;
+    DPMSolverGraphs  solver_graphs;    // the speech sampler's state on w.dh
     Tokenizer        tokenizer;        // optional, set externally
 
     // Set during vibevoice_load: "realtime-0.5b", "asr-7b", or "vibepod-1.5b".
@@ -120,8 +121,6 @@ struct VibeVoiceModel {
     VibeVoiceModel() = default;
     VibeVoiceModel(const VibeVoiceModel&) = delete;
     VibeVoiceModel& operator=(const VibeVoiceModel&) = delete;
-    // Frees the solver's lasting state built on w.dh before the weights go.
-    ~VibeVoiceModel() { dpm_solver_release(&w.dh); }
 };
 
 bool vibevoice_load(const std::string& gguf_path, VibeVoiceModel* out);
