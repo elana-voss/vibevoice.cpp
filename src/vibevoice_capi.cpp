@@ -3,6 +3,7 @@
 // Wraps the C++ orchestrators (vv::vibevoice_load, vv::vibevoice_tts_generate,
 // vv::vibevoice_asr_transcribe) in a single global-state surface that
 // LocalAI's purego backends consume (see vibevoice_capi.h).
+// Each fault returns its own vv_status code (vibevoice.h).
 
 #include "vibevoice_capi.h"
 
@@ -67,12 +68,12 @@ int vv_capi_load(const char* tts_model_path,
 
     if (!tokenizer_path || !tokenizer_path[0]) {
         VV_LOG_ERROR("vv_capi_load: tokenizer_path is required");
-        return -2;
+        return VV_ERR_INVALID_ARG;
     }
     if ((!tts_model_path || !tts_model_path[0]) &&
         (!asr_model_path || !asr_model_path[0])) {
         VV_LOG_ERROR("vv_capi_load: at least one of tts_model_path or asr_model_path is required");
-        return -2;
+        return VV_ERR_INVALID_ARG;
     }
 
     g.tts.reset();
@@ -90,11 +91,11 @@ int vv_capi_load(const char* tts_model_path,
         auto m = std::make_unique<vv::VibeVoiceModel>();
         if (!vv::vibevoice_load(tts_model_path, m.get())) {
             VV_LOG_ERROR("vv_capi_load: TTS model load failed: %s", tts_model_path);
-            return -3;
+            return VV_ERR_MODEL_LOAD;
         }
         if (!m->tokenizer.load_from_file(tokenizer_path)) {
             VV_LOG_ERROR("vv_capi_load: TTS tokenizer load failed: %s", tokenizer_path);
-            return -7;
+            return VV_ERR_TOKENIZER;
         }
         g.tts = std::move(m);
     }
@@ -103,17 +104,17 @@ int vv_capi_load(const char* tts_model_path,
         auto m = std::make_unique<vv::VibeVoiceModel>();
         if (!vv::vibevoice_load(asr_model_path, m.get())) {
             VV_LOG_ERROR("vv_capi_load: ASR model load failed: %s", asr_model_path);
-            return -3;
+            return VV_ERR_MODEL_LOAD;
         }
         if (!m->tokenizer.load_from_file(tokenizer_path)) {
             VV_LOG_ERROR("vv_capi_load: ASR tokenizer load failed: %s", tokenizer_path);
-            return -7;
+            return VV_ERR_TOKENIZER;
         }
         g.asr = std::move(m);
     }
 
     if (voice_path && voice_path[0]) {
-        if (!ensure_voice_loaded(g, voice_path)) return -3;
+        if (!ensure_voice_loaded(g, voice_path)) return VV_ERR_VOICE_LOAD;
     }
     return 0;
 }
@@ -145,8 +146,8 @@ int vv_capi_tts_cancellable(const char*        text,
                             void*              user) {
     auto& g = engine();
     std::lock_guard<std::mutex> lk(g.mu);
-    if (!g.tts)             return -3;
-    if (!text || !dst_wav_path) return -2;
+    if (!g.tts)             return VV_ERR_NO_TTS_MODEL;
+    if (!text || !dst_wav_path) return VV_ERR_INVALID_ARG;
     // Before the voice: a render cancelled while it waited must not swap it.
     if (cancelled && cancelled(user)) return VV_ERR_CANCELLED;
 
@@ -172,17 +173,17 @@ int vv_capi_tts_cancellable(const char*        text,
         if (p.ref_audio_paths.empty()) {
             VV_LOG_ERROR("vv_capi_tts: 1.5b model needs at least one "
                          "ref_audio_paths entry in this call");
-            return -2;
+            return VV_ERR_NO_REF_AUDIO;
         }
     } else {
         // realtime-0.5b path: voice_path required (per call or via load).
         if (voice_path && voice_path[0]) {
-            if (!ensure_voice_loaded(g, voice_path)) return -3;
+            if (!ensure_voice_loaded(g, voice_path)) return VV_ERR_VOICE_LOAD;
         }
         if (!g.voice) {
             VV_LOG_ERROR("vv_capi_tts: no voice loaded — pass voice_path "
                          "here or to vv_capi_load");
-            return -2;
+            return VV_ERR_NO_VOICE;
         }
         p.voice = g.voice.get();
     }
@@ -216,14 +217,14 @@ int vv_capi_tts_stream(const char* text,
                        void*       user) {
     auto& g = engine();
     std::lock_guard<std::mutex> lk(g.mu);
-    if (!g.tts)          return -3;
-    if (!text || !on_pcm) return -2;
+    if (!g.tts)          return VV_ERR_NO_TTS_MODEL;
+    if (!text || !on_pcm) return VV_ERR_INVALID_ARG;
 
     // Realtime-0.5B only: the streaming decoder is not wired for the 1.5B
     // variant (see vibevoice_tts_generate_streaming). Report a distinct code.
     if (g.tts->variant == "1.5b") {
         VV_LOG_ERROR("vv_capi_tts_stream: streaming unsupported for 1.5b model");
-        return -20;
+        return VV_ERR_STREAM_UNSUPPORTED;
     }
 
     vv::VibeVoiceTTSParams p;
@@ -234,12 +235,12 @@ int vv_capi_tts_stream(const char* text,
     p.verbose            = false;
 
     if (voice_path && voice_path[0]) {
-        if (!ensure_voice_loaded(g, voice_path)) return -3;
+        if (!ensure_voice_loaded(g, voice_path)) return VV_ERR_VOICE_LOAD;
     }
     if (!g.voice) {
         VV_LOG_ERROR("vv_capi_tts_stream: no voice loaded — pass voice_path "
                      "here or to vv_capi_load");
-        return -2;
+        return VV_ERR_NO_VOICE;
     }
     p.voice = g.voice.get();
 
@@ -272,13 +273,13 @@ int vv_capi_asr(const char* src_wav_path,
                 int         max_new_tokens) {
     auto& g = engine();
     std::lock_guard<std::mutex> lk(g.mu);
-    if (!g.asr)                    return -3;
-    if (!src_wav_path || !out_json || out_capacity == 0) return -2;
+    if (!g.asr)                    return VV_ERR_NO_ASR_MODEL;
+    if (!src_wav_path || !out_json || out_capacity == 0) return VV_ERR_INVALID_ARG;
 
     std::vector<float> audio;
     if (vv::load_wav_24k_mono(src_wav_path, &audio) != 0 || audio.empty()) {
         VV_LOG_ERROR("vv_capi_asr: failed to load wav: %s", src_wav_path);
-        return -8;
+        return VV_ERR_AUDIO;
     }
 
     vv::VibeVoiceASRParams p;
@@ -329,7 +330,7 @@ int vv_capi_voice_clone(const char* /*src_wav_path*/,
                  "weights ship without encoders, so we cannot prep a voice "
                  "gguf at runtime. Load a 1.5B gguf and pass ref_audio_path "
                  "to vv_capi_tts for runtime voice cloning instead.");
-    return -2;
+    return VV_ERR_NOT_IMPLEMENTED;
 }
 
 }  // extern "C"

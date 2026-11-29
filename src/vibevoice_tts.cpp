@@ -2,6 +2,7 @@
 // speech windows alternate, each speech window decoded and handed on as it
 // ends), the runners both models share, and the dispatch to the 1.5B generator
 // (vibevoice_tts_15b.cpp). Loading is in vibevoice_tts_load.cpp.
+// Each fault returns its own vv_status code (vibevoice.h).
 #include "vibevoice_tts.hpp"
 #include "vibevoice_tts_internal.hpp"
 #include "vibevoice_speech_helpers.hpp"
@@ -316,7 +317,7 @@ int vibevoice_tts_generate(VibeVoiceModel*           model,
                            const std::string&        text,
                            const VibeVoiceTTSParams& p_in,
                            std::vector<float>*       samples) {
-    if (!model || !samples) return -1;
+    if (!model || !samples) return VV_ERR_INVALID_ARG;
     VibeVoiceTTSParams p = with_model_defaults(p_in);
     if (p.cancelled && p.cancelled()) return VV_ERR_CANCELLED;  // waited, then cancelled
 
@@ -327,7 +328,7 @@ int vibevoice_tts_generate(VibeVoiceModel*           model,
             VV_LOG_ERROR("vibevoice_tts_generate: 1.5b model requires "
                          "at least one VibeVoiceTTSParams::ref_audio_paths "
                          "entry (single-speaker: pass a one-element vector)");
-            return -1;
+            return VV_ERR_NO_REF_AUDIO;
         }
         return tts_15b_generate(model, text, p, samples);
     }
@@ -384,7 +385,7 @@ int embed_text(VibeVoiceModel& model, const std::string& text, bool verbose,
     const auto& w   = model.w;
     if (!model.tokenizer.vocab_size()) {
         VV_LOG_ERROR("vibevoice_tts_generate: tokenizer not loaded");
-        return -2;
+        return VV_ERR_TOKENIZER_MISSING;
     }
     // mlx-audio convention: append "\n" to terminate the user turn so the
     // model knows the input is complete and starts the speech reply. The
@@ -400,7 +401,7 @@ int embed_text(VibeVoiceModel& model, const std::string& text, bool verbose,
     const auto text_ids = model.tokenizer.encode(text_with_sep);
     if (text_ids.empty()) {
         VV_LOG_ERROR("tokenizer produced no tokens");
-        return -3;
+        return VV_ERR_NO_TOKENS;
     }
     if (verbose) {
         std::fprintf(stderr, "[tts] %zu input text tokens\n", text_ids.size());
@@ -417,14 +418,17 @@ int embed_text(VibeVoiceModel& model, const std::string& text, bool verbose,
     if (w.lm_tok_embd->type != GGML_TYPE_F32 && w.lm_tok_embd->type != GGML_TYPE_F16) {
         VV_LOG_ERROR("vibevoice_tts_generate: lm.tok_embd unsupported dtype %d",
                      static_cast<int>(w.lm_tok_embd->type));
-        return -4;
+        return VV_ERR_EMBED_DTYPE;
     }
     for (int t = 0; t < n_text; ++t) {
         const int id = text_ids[t];
-        if (id < 0 || id >= cfg.vocab_size ||
-            !read_tensor_row(w.lm_tok_embd, id, hidden, &(*embeds)[hidden * t])) {
+        if (id < 0 || id >= cfg.vocab_size) {
             VV_LOG_ERROR("token id out of range: %d", id);
-            return -5;
+            return VV_ERR_TOKEN_OUT_OF_RANGE;
+        }
+        if (!read_tensor_row(w.lm_tok_embd, id, hidden, &(*embeds)[hidden * t])) {
+            VV_LOG_ERROR("embedding row of token %d unreadable", id);
+            return VV_ERR_EMBED_ROW;
         }
     }
     *n_text_out = n_text;
@@ -472,7 +476,7 @@ int init_stream(const VibeVoiceModel& model, const VibeVoiceTTSParams& p,
     if (max_frames <= 0) {
         VV_LOG_ERROR("tts: the voice prompt and text fill the model's %d positions",
                      cfg.max_position);
-        return -5;
+        return VV_ERR_CONTEXT_FULL;
     }
     st->max_frames = max_frames;
     const int hd   = cfg.head_dim;
@@ -482,10 +486,10 @@ int init_stream(const VibeVoiceModel& model, const VibeVoiceTTSParams& p,
     const int max_neg_tlm_seq = (use_cfg ? p.voice->seq_neg_tlm : 0)         + max_frames + 32;
 
     const ggml_type kv_type = resident_kv_type();
-    if (!st->kv_lm.init (cfg.n_layers_lm,  hd, n_kv, max_lm_seq, kv_type))  return -5;
-    if (!st->kv_tlm.init(cfg.n_layers_tlm, hd, n_kv, max_tlm_seq, kv_type)) return -5;
+    if (!st->kv_lm.init (cfg.n_layers_lm,  hd, n_kv, max_lm_seq, kv_type))  return VV_ERR_KV_ALLOC;
+    if (!st->kv_tlm.init(cfg.n_layers_tlm, hd, n_kv, max_tlm_seq, kv_type)) return VV_ERR_KV_ALLOC;
     if (use_cfg && !st->kv_neg_tlm.init(cfg.n_layers_tlm, hd, n_kv, max_neg_tlm_seq,
-                                        kv_type)) return -5;
+                                        kv_type)) return VV_ERR_KV_ALLOC;
     if (p.voice) {
         upload_kv(st->kv_lm,  p.voice->kv_lm,  p.voice->seq_lm,  hd, n_kv);
         upload_kv(st->kv_tlm, p.voice->kv_tlm, p.voice->seq_tlm, hd, n_kv);
@@ -526,7 +530,7 @@ int run_text_window(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
     std::vector<float> lm_hidden;
     if (!run_qwen2_stack(cfg, w.lm_layers, /*output_norm=*/nullptr,
                          st.lm_pos, win, emb_win.data(), &st.kv_lm,
-                         &lm_hidden, nullptr)) return -6;
+                         &lm_hidden, nullptr)) return VV_ERR_LM_PROMPT;
     st.lm_pos += win;
 
     // TTS-LM input = LM hidden + text-type embedding
@@ -536,7 +540,7 @@ int run_text_window(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
     if (!run_qwen2_stack(cfg, w.tlm_layers,
                          /*output_norm=*/w.tlm_output_norm,
                          st.tlm_pos, win, tlm_in.data(), &st.kv_tlm,
-                         nullptr, &st.tlm_hidden_last)) return -8;
+                         nullptr, &st.tlm_hidden_last)) return VV_ERR_TLM_PROMPT;
     st.tlm_pos += win;
 
     st.text_pos += win;
@@ -572,7 +576,7 @@ int speech_step(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
                           w.dh, dh_cfg, sampler.solver, sampler.state,
                           model.solver_graphs, cond_neg, p.cfg_scale) != 0) {
         VV_LOG_ERROR("dpm_solver_sample failed at frame %d", frame);
-        return -9;
+        return VV_ERR_SOLVER;
     }
 
     // 5b. Buffer this latent (the decoder takes it with its window).
@@ -583,7 +587,7 @@ int speech_step(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
                                           w.ac_fc2_b, z.data(), cfg.latent, 1, hidden);
     if (ac_embed.size() != static_cast<size_t>(hidden)) {
         VV_LOG_ERROR("speech connector failed at frame %d", frame);
-        return -9;
+        return VV_ERR_CONNECTOR;
     }
     // Add tts_input_types[0] (speech type)
     add_input_type_embedding(cfg, w, /*n_tokens=*/1, /*type=*/0, ac_embed.data());
@@ -593,7 +597,7 @@ int speech_step(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
                          st.tlm_pos, /*n_new=*/1, ac_embed.data(), &st.kv_tlm,
                          nullptr, &st.tlm_hidden_last)) {
         VV_LOG_ERROR("TTS-LM speech step failed at frame %d", frame);
-        return -10;
+        return VV_ERR_LM_STEP;
     }
     st.tlm_pos += 1;
 
@@ -604,7 +608,7 @@ int speech_step(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
                              st.neg_tlm_pos, /*n_new=*/1, ac_embed_neg.data(),
                              &st.kv_neg_tlm, nullptr, &st.neg_tlm_hidden_last)) {
             VV_LOG_ERROR("neg TTS-LM speech step failed at frame %d", frame);
-            return -10;
+            return VV_ERR_NEG_STEP;
         }
         st.neg_tlm_pos += 1;
     }
@@ -612,7 +616,7 @@ int speech_step(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
     *eos = run_eos_classifier(cfg, w, st.tlm_hidden_last.data());
     if (*eos < 0.0f) {
         VV_LOG_ERROR("EOS classifier failed at frame %d", frame);
-        return -10;
+        return VV_ERR_EOS_CLASSIFIER;
     }
     return 0;
 }
@@ -678,7 +682,7 @@ int decode_and_emit(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
                                          &win_audio)) {
             VV_LOG_ERROR("run_decoder_chunk_streaming failed at frame %d",
                          st.total_frames);
-            return -11;
+            return VV_ERR_DECODER;
         }
         ++st.emitted_windows;
         st.decoded_frames += n_slice;
@@ -701,12 +705,12 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
                                      const std::string&        text,
                                      const VibeVoiceTTSParams& p_in,
                                      const vv_pcm_chunk_cb&    on_chunk) {
-    if (!model || !on_chunk) return -1;
+    if (!model || !on_chunk) return VV_ERR_INVALID_ARG;
     const VibeVoiceTTSParams p = with_model_defaults(p_in);
     if (model->variant == "1.5b") {
         VV_LOG_ERROR("vibevoice_tts_generate_streaming: streaming is only "
                      "supported for realtime-0.5b models");
-        return -1;
+        return VV_ERR_STREAM_UNSUPPORTED;
     }
 
     std::vector<float> text_embeds;

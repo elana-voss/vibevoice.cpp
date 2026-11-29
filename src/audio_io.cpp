@@ -1,3 +1,5 @@
+// WAV reading and writing (dr_wav) and resampling (soxr), each fault its own
+// vv_status code (vibevoice.h).
 #include "audio_io.hpp"
 #include "common.hpp"
 
@@ -64,7 +66,7 @@ int save_wav_pcm16(const std::string& path, const vv_audio& a) {
     drwav wav;
     if (!drwav_init_file_write(&wav, path.c_str(), &fmt, nullptr)) {
         VV_LOG_ERROR("save_wav: failed to open %s for write", path.c_str());
-        return VV_ERR_AUDIO;
+        return VV_ERR_WAV_WRITE;
     }
 
     const size_t n = a.n_samples * fmt.channels;
@@ -102,7 +104,7 @@ int resample(const std::vector<float>& in, int src_rate, int dst_rate,
     if (err) {
         VV_LOG_ERROR("soxr resampling %d -> %d Hz failed: %s", src_rate, dst_rate, err);
         out->clear();
-        return VV_ERR_AUDIO;
+        return VV_ERR_RESAMPLE;
     }
     out->resize(odone);
     return VV_OK;

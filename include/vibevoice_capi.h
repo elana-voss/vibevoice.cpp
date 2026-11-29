@@ -107,7 +107,7 @@ int vv_capi_tts_cancellable(const char*        text,
 //   on_pcm            - called per window; return non-zero to abort cleanly.
 //   user              - opaque pointer forwarded to on_pcm.
 //
-// Realtime-0.5B only: returns -20 if a 1.5B model is loaded (unsupported).
+// Realtime-0.5B only: returns VV_ERR_STREAM_UNSUPPORTED (-20) if a 1.5B model is loaded.
 // Returns 0 on success, non-zero error code otherwise.
 typedef int (*vv_pcm_cb)(const int16_t* samples, int n_samples, void* user);
 int vv_capi_tts_stream(const char* text,

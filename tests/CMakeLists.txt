@@ -25,6 +25,7 @@ endfunction()
 # Tests are added by later milestones; a placeholder smoke test
 # proves the test machinery is wired up.
 vv_add_test(test_smoke)
+vv_add_test(test_status_codes)
 vv_add_test(test_audio_io)
 vv_add_test(test_frame_limit)
 vv_add_test(test_timesteps)

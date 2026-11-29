@@ -2,6 +2,7 @@
 // connectors into the Qwen2 stack, decoded greedily to a transcript. The
 // encoder, connector and LM-head steps it shares with the speech models are
 // in vibevoice_speech_helpers.cpp.
+// Each fault returns its own vv_status code (vibevoice.h).
 #include "vibevoice_asr.hpp"
 #include "vibevoice_speech_helpers.hpp"
 #include "backend.hpp"
@@ -61,17 +62,17 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
                              const std::vector<float>& audio,
                              const VibeVoiceASRParams& p,
                              std::string*              transcript) {
-    if (!model || !transcript) return -1;
+    if (!model || !transcript) return VV_ERR_INVALID_ARG;
     if (model->variant != "asr-7b") {
         VV_LOG_ERROR("asr_transcribe: model is variant=%s, expected asr-7b",
                      model->variant.c_str());
-        return -2;
+        return VV_ERR_WRONG_VARIANT;
     }
     if (!model->tokenizer.vocab_size()) {
         VV_LOG_ERROR("asr_transcribe: tokenizer not loaded");
-        return -3;
+        return VV_ERR_TOKENIZER_MISSING;
     }
-    if (audio.empty()) return -4;
+    if (audio.empty()) return VV_ERR_AUDIO;
 
     const auto& cfg = model->cfg;
     const auto& w   = model->w;
@@ -106,12 +107,12 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
     std::vector<float> ac_latents, sm_latents;
     int Tc_a = 0, Tc_s = 0;
     if (!detail::run_encoder_buf(model->at_enc, cfg.acoustic, audio_norm, &ac_latents, &Tc_a))
-        return -5;
+        return VV_ERR_ACOUSTIC_ENCODER;
     if (!detail::run_encoder_buf(model->st_enc, model->semantic_cfg, audio_norm, &sm_latents, &Tc_s))
-        return -6;
+        return VV_ERR_SEMANTIC_ENCODER;
     if (Tc_a != Tc_s) {
         VV_LOG_ERROR("asr: encoder frame mismatch %d vs %d", Tc_a, Tc_s);
-        return -7;
+        return VV_ERR_ENCODER_MISMATCH;
     }
     const int Tc = Tc_a;
     if (p.verbose) {
@@ -150,7 +151,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
     std::vector<float> speech_features(static_cast<size_t>(hidden) * Tc);
     if (ac_embed.size() != speech_features.size() || sm_embed.size() != speech_features.size()) {
         VV_LOG_ERROR("asr: connectors failed");
-        return -7;
+        return VV_ERR_CONNECTOR;
     }
     for (size_t i = 0; i < speech_features.size(); ++i)
         speech_features[i] = ac_embed[i] + sm_embed[i];
@@ -175,7 +176,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
     const double audio_seconds = static_cast<double>(audio.size()) / cfg.sample_rate;
     std::string prompt = build_prompt(Tc, audio_seconds);
     auto input_ids = model->tokenizer.encode(prompt);
-    if (input_ids.empty()) return -8;
+    if (input_ids.empty()) return VV_ERR_NO_TOKENS;
     const int N = static_cast<int>(input_ids.size());
 
     // Find the speech_pad positions (must be exactly Tc of them).
@@ -185,7 +186,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
     if (static_cast<int>(pad_positions.size()) != Tc) {
         VV_LOG_ERROR("asr: pad count %zu != %d compressed frames",
                      pad_positions.size(), Tc);
-        return -9;
+        return VV_ERR_PAD_COUNT;
     }
 
     // ---- 6. embed input_ids and splice speech features ----
@@ -193,7 +194,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
     for (int i = 0; i < N; ++i) {
         if (!read_tensor_row(w.lm_tok_embd, input_ids[i], hidden, &text_embeds[hidden * i])) {
             VV_LOG_ERROR("asr: no F32/F16 embedding row for token %d", input_ids[i]);
-            return -12;
+            return VV_ERR_EMBED_ROW;
         }
     }
     // Overwrite at speech_pad positions with the connector outputs.
@@ -231,7 +232,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
             VV_LOG_ERROR("asr: failed to allocate resident K/V cache "
                          "(layers=%d max_seq=%d)",
                          cfg.n_layers_lm, max_seq_total);
-            return -10;
+            return VV_ERR_KV_ALLOC;
         }
     }
     std::vector<float> hidden_last(hidden);
@@ -309,7 +310,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
             ggml_build_forward_expand(gf, h);
 
             ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
-            if (!in_buf) { ggml_free(ctx); return -10; }
+            if (!in_buf) { ggml_free(ctx); return VV_ERR_GRAPH_ALLOC; }
 
             ggml_backend_tensor_set(x,
                 text_embeds.data() + static_cast<size_t>(hidden) * chunk_start,
@@ -336,7 +337,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
             if (!vv::compute_graph(gf)) {
                 ggml_backend_buffer_free(in_buf);
                 ggml_free(ctx);
-                return -10;
+                return VV_ERR_LM_PROMPT;
             }
 
             if (chunk_start + chunk_K == N) {
@@ -373,7 +374,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
         auto logits = detail::lm_head_logits_last(model->lm_head, hidden_last, hidden, cfg.vocab_size);
         if (logits.size() != static_cast<size_t>(cfg.vocab_size)) {
             VV_LOG_ERROR("asr: lm_head failed at step %d", step);
-            return -10;
+            return VV_ERR_LM_HEAD;
         }
 
         // Repetition penalty (HF GenerationConfig style):
@@ -426,7 +427,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
         std::vector<float> emb(hidden);
         if (!read_tensor_row(w.lm_tok_embd, best_id, hidden, emb.data())) {
             VV_LOG_ERROR("asr: no F32/F16 embedding row for token %d", best_id);
-            return -12;
+            return VV_ERR_EMBED_ROW;
         }
 
         // Single-token decode against the resident K/V cache. Same
@@ -476,7 +477,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
         ggml_build_forward_expand(gf, h);
 
         ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
-        if (!in_buf) { ggml_free(ctx); return -11; }
+        if (!in_buf) { ggml_free(ctx); return VV_ERR_GRAPH_ALLOC; }
         ggml_backend_tensor_set(x, emb.data(), 0, sizeof(float) * hidden);
         const int32_t pos_v = pos;
         ggml_backend_tensor_set(posv, &pos_v, 0, sizeof(int32_t));
@@ -487,7 +488,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
         ggml_backend_tensor_set(mask, mask_v.data(), 0, sizeof(ggml_fp16_t) * kv_new);
 
         if (!vv::compute_graph(gf)) {
-            ggml_backend_buffer_free(in_buf); ggml_free(ctx); return -11;
+            ggml_backend_buffer_free(in_buf); ggml_free(ctx); return VV_ERR_LM_STEP;
         }
 
         ggml_backend_tensor_get(h, hidden_last.data(), 0, sizeof(float) * hidden);

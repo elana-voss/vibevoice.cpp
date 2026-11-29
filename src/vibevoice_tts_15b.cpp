@@ -4,6 +4,7 @@
 // vibevoice_tts.cpp, which owns the Realtime-0.5B path and calls
 // tts_15b_generate for a 1.5B model: the prompt's prefill there, the
 // token-by-token speech in generate_speech.
+// Each fault returns its own vv_status code (vibevoice.h).
 #include "vibevoice_tts.hpp"
 #include "vibevoice_tts_internal.hpp"
 #include "vibevoice_speech_helpers.hpp"
@@ -159,7 +160,7 @@ int pick_speech_token_15b(const std::vector<float>& logits) {
     const int candidates[] = {kSpeech15bStartId, kSpeech15bEndId, kSpeech15bDiffId, kSpeech15bEosId};
     int best = -1;
     for (int id : candidates) {
-        if (id >= static_cast<int>(logits.size())) return -1;
+        if (id >= static_cast<int>(logits.size())) return -1;  // no token; not a status code
         if (best < 0 || logits[id] > logits[best]) best = id;
     }
     return best;
@@ -195,7 +196,7 @@ int encode_voices(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
             ref_audio.empty()) {
             VV_LOG_ERROR("tts_15b: failed to load reference WAV %zu: %s",
                          s, p.ref_audio_paths[s].c_str());
-            return -3;
+            return VV_ERR_AUDIO;
         }
         normalize_voice(&ref_audio);
         // The acoustic encoder's means, sampled and scaled as Microsoft's
@@ -207,7 +208,7 @@ int encode_voices(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
         if (!stored) {
             if (!detail::run_encoder_buf(model.at_enc, cfg.acoustic, ref_audio,
                                          &means.ac_lat, &means.Tc))
-                return -4;
+                return VV_ERR_ACOUSTIC_ENCODER;
             model.voice_store.put(key, means);
         }
         std::vector<float>& ac_lat = means.ac_lat;
@@ -219,7 +220,7 @@ int encode_voices(VibeVoiceModel& model, const VibeVoiceTTSParams& p,
                                              ac_lat.data(), cfg.vae_dim, Tc, cfg.hidden);
         if (ac_emb.size() != static_cast<size_t>(cfg.hidden) * Tc) {
             VV_LOG_ERROR("tts_15b: connector output size mismatch on speaker %zu", s);
-            return -6;
+            return VV_ERR_CONNECTOR;
         }
         features->insert(features->end(), ac_emb.begin(), ac_emb.end());
         per_speaker_Tc->push_back(Tc);
@@ -241,7 +242,7 @@ int embed_prompt(const VibeVoiceModel& model, const std::string& text,
     const auto input_ids = model.tokenizer.encode(build_prompt_15b(per_speaker_Tc, text));
     if (input_ids.empty()) {
         VV_LOG_ERROR("tts_15b: tokenizer returned no tokens");
-        return -7;
+        return VV_ERR_NO_TOKENS;
     }
     const int N = static_cast<int>(input_ids.size());
     const int total_Tc = static_cast<int>(features.size() / hidden);
@@ -251,7 +252,7 @@ int embed_prompt(const VibeVoiceModel& model, const std::string& text,
         const int id = input_ids[t];
         if (id < 0 || id >= cfg.vocab_size) {
             VV_LOG_ERROR("tts_15b: token id out of range: %d", id);
-            return -9;
+            return VV_ERR_TOKEN_OUT_OF_RANGE;
         }
         float* row = &(*embeds)[static_cast<size_t>(hidden) * t];
         if (id == kSpeech15bDiffId && k < total_Tc) {
@@ -261,13 +262,13 @@ int embed_prompt(const VibeVoiceModel& model, const std::string& text,
         } else if (!read_tensor_row(model.w.lm_tok_embd, id, hidden, row)) {
             VV_LOG_ERROR("tts_15b: lm.tok_embd row %d unreadable (type %d)", id,
                          static_cast<int>(model.w.lm_tok_embd->type));
-            return -9;
+            return VV_ERR_EMBED_ROW;
         }
     }
     if (k != total_Tc) {
         VV_LOG_ERROR("tts_15b: prompt has %d vision_pad tokens, want %d "
                      "(sum of per-speaker frames; tokenizer mis-decoding?)", k, total_Tc);
-        return -8;
+        return VV_ERR_PAD_COUNT;
     }
     *n_tokens = N;
     return 0;
@@ -361,12 +362,12 @@ int generate_speech(VibeVoiceModel* model, const VibeVoiceTTSParams& p,
             detail::lm_head_logits_last(model->lm_head, pos->hidden_last, hidden, cfg.vocab_size));
         if (token < 0) {
             VV_LOG_ERROR("tts_15b: no logits at step %d", step);
-            return -13;
+            return VV_ERR_LM_HEAD;
         }
         if (token == kSpeech15bEosId) break;
         if (token == kSpeech15bStartId && !prefill_neg(*model, start_embed, use_cfg, neg)) {
             VV_LOG_ERROR("tts_15b: negative branch prefill failed at step %d", step);
-            return -13;
+            return VV_ERR_NEG_PREFILL;
         }
         if (token == kSpeech15bEndId) feedback.reset();
         if (p.verbose && token != kSpeech15bDiffId)
@@ -379,23 +380,26 @@ int generate_speech(VibeVoiceModel* model, const VibeVoiceTTSParams& p,
             if (dpm_solver_sample(z, cfg.latent, /*frames=*/1, /*batch=*/1,
                                   pos->hidden_last, hidden, model->w.dh, dh_cfg, sampler->solver,
                                   sampler->state, model->solver_graphs, neg->hidden_last,
-                                  p.cfg_scale) != 0 ||
-                !feedback.step(*model, z, samples, &next)) {
-                VV_LOG_ERROR("tts_15b: speech frame %d failed", frames);
-                return -12;
+                                  p.cfg_scale) != 0) {
+                VV_LOG_ERROR("tts_15b: diffusion solver failed at speech frame %d", frames);
+                return VV_ERR_SOLVER;
+            }
+            if (!feedback.step(*model, z, samples, &next)) {
+                VV_LOG_ERROR("tts_15b: speech frame %d failed in decode or re-encode", frames);
+                return VV_ERR_SPEECH_FEEDBACK;
             }
             ++frames;
             if (use_cfg && !neg->feed(*model, next.data(), 1)) {
                 VV_LOG_ERROR("tts_15b: negative branch step failed at step %d", step);
-                return -13;
+                return VV_ERR_NEG_STEP;
             }
         } else if (!read_tensor_row(model->w.lm_tok_embd, token, hidden, next.data())) {
             VV_LOG_ERROR("tts_15b: embedding row of token %d unreadable at step %d", token, step);
-            return -13;
+            return VV_ERR_EMBED_ROW;
         }
         if (!pos->feed(*model, next.data(), 1)) {
             VV_LOG_ERROR("tts_15b: LM step failed at step %d", step);
-            return -13;
+            return VV_ERR_LM_STEP;
         }
     }
     if (p.verbose) std::fprintf(stderr,
@@ -409,19 +413,19 @@ int tts_15b_generate(VibeVoiceModel*            model,
                      const std::string&         text,
                      const VibeVoiceTTSParams&  p,
                      std::vector<float>*        samples) {
-    if (!model || !samples) return -1;
+    if (!model || !samples) return VV_ERR_INVALID_ARG;
     if (model->variant != "1.5b") {
         VV_LOG_ERROR("tts_15b: model is variant=%s, expected 1.5b",
                      model->variant.c_str());
-        return -1;
+        return VV_ERR_WRONG_VARIANT;
     }
     if (!model->tokenizer.vocab_size()) {
         VV_LOG_ERROR("tts_15b: tokenizer not loaded");
-        return -2;
+        return VV_ERR_TOKENIZER_MISSING;
     }
     if (p.ref_audio_paths.empty()) {
         VV_LOG_ERROR("tts_15b: ref_audio_paths is empty");
-        return -3;
+        return VV_ERR_NO_REF_AUDIO;
     }
     const auto& cfg = model->cfg;
     const int hidden = cfg.hidden;
@@ -439,7 +443,7 @@ int tts_15b_generate(VibeVoiceModel*            model,
                                              p.max_speech_frames);
     if (max_steps <= 0) {
         VV_LOG_ERROR("tts_15b: the prompt fills the model's %d positions", cfg.max_position);
-        return -10;
+        return VV_ERR_CONTEXT_FULL;
     }
     const int max_seq = N + max_steps + 32;
     // The negative (CFG) branch's cache only when CFG is on.
@@ -450,22 +454,22 @@ int tts_15b_generate(VibeVoiceModel*            model,
         (use_cfg && !neg.kv.init(cfg.n_layers_lm, cfg.head_dim, cfg.n_kv_heads,
                                  max_steps + 32, kv_type))) {
         VV_LOG_ERROR("tts_15b: resident KV init failed");
-        return -10;
+        return VV_ERR_KV_ALLOC;
     }
     if (!pos.feed(*model, embeds.data(), N)) {
         VV_LOG_ERROR("tts_15b: prefill LM forward failed");
-        return -11;
+        return VV_ERR_LM_PROMPT;
     }
     // The speech_start token's row: the negative branch's prompt (prefill_neg).
     std::vector<float> start_embed(hidden);
     if (!read_tensor_row(model->w.lm_tok_embd, kSpeech15bStartId, hidden, start_embed.data())) {
         VV_LOG_ERROR("tts_15b: lm.tok_embd unreadable (type %d)",
                      static_cast<int>(model->w.lm_tok_embd->type));
-        return -11;
+        return VV_ERR_EMBED_ROW;
     }
     if (!prefill_neg(*model, start_embed, use_cfg, &neg)) {
         VV_LOG_ERROR("tts_15b: neg prefill failed");
-        return -11;
+        return VV_ERR_NEG_PREFILL;
     }
     if (p.verbose) std::fprintf(stderr, "[tts_15b] prompt %d tokens, %zu speaker(s), cfg %.2f\n",
                                 N, per_speaker_Tc.size(), static_cast<double>(p.cfg_scale));
