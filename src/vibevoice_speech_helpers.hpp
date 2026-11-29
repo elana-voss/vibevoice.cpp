@@ -30,7 +30,8 @@ bool run_encoder_chunk_streaming(const EncoderWeights& w, const AcousticConfig& 
                                  const std::vector<float>& audio, StreamingCache& cache,
                                  std::vector<float>* latents, int* T_compressed);
 
-// Speech connector: y = fc2(rmsnorm(fc1(x))).
+// Speech connector: y = fc2(rmsnorm(fc1(x)) * norm_w), eps 1e-6; the
+// biases and norm_w may be null. Empty on a graph failure.
 //   x: [latent_dim, T] (column-major / ggml ne[0]=latent_dim, ne[1]=T)
 //   y: [hidden,    T]
 std::vector<float> run_connector(struct ggml_tensor* fc1_w,
@@ -38,7 +39,7 @@ std::vector<float> run_connector(struct ggml_tensor* fc1_w,
                                  struct ggml_tensor* norm_w,
                                  struct ggml_tensor* fc2_w,
                                  struct ggml_tensor* fc2_b,
-                                 const std::vector<float>& x,
+                                 const float* x,
                                  int latent_dim, int T, int hidden);
 
 // LM head over the final hidden state only. Returns the `vocab_size`-long

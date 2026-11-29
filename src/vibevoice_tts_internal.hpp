@@ -28,12 +28,16 @@ bool run_qwen2_stack(const VibeVoiceConfig& cfg,
                      std::vector<float>*   out_hidden,
                      std::vector<float>*   out_hidden_last);
 
-// SpeechConnector: y = fc2(rmsnorm_last_dim(fc1(x))), x [latent, B] to
-// [hidden, B].
-std::vector<float> run_speech_connector(const VibeVoiceConfig&  cfg,
-                                        const VibeVoiceWeights& w,
-                                        const float*            x,
-                                        int                     B);
+// The speech sampler both models run: DPM-Solver++ order 2 over 1000 train
+// steps with p.n_diffusion_steps, and its noise seeded by p.seed (a random
+// seed when 0).
+struct SpeechSampler {
+    DPMSolverConfig                 solver;
+    DPMSolverState                  state;
+    std::mt19937                    rng;
+    std::normal_distribution<float> norm{0.0f, 1.0f};
+    explicit SpeechSampler(const VibeVoiceTTSParams& p);
+};
 
 // The 1.5B generator (vibevoice_tts_15b.cpp); `p` has the model defaults
 // applied.

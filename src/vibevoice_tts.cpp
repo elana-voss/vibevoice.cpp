@@ -27,6 +27,15 @@ namespace vv {
 //  Inference
 // ============================================================================
 
+SpeechSampler::SpeechSampler(const VibeVoiceTTSParams& p)
+    : rng(p.seed ? p.seed : std::random_device{}()) {
+    solver.num_train_timesteps = 1000;
+    solver.num_inference_steps = p.n_diffusion_steps;
+    solver.solver_order        = 2;
+    solver.lower_order_final   = true;
+    dpm_solver_init(solver, &state);
+}
+
 // Build & run one forward pass through a Qwen2 stack.
 // `inputs_embeds`: [hidden, n_new_tokens, B=1]
 // `pos_start`:     absolute position of the first new token
@@ -131,44 +140,6 @@ bool run_qwen2_stack(const VibeVoiceConfig& cfg,
 
     ggml_free(ctx);
     return true;
-}
-
-// SpeechConnector: y = fc2(rmsnorm_last_dim(fc1(x)))
-// `x` is [latent, B], output is [hidden, B].
-std::vector<float> run_speech_connector(const VibeVoiceConfig&  cfg,
-                                        const VibeVoiceWeights& w,
-                                        const float*            x,
-                                        int                     batch) {
-    struct ggml_init_params p {};
-    p.mem_size = ggml_tensor_overhead() * 256 + ggml_graph_overhead();
-    p.no_alloc = true;
-    struct ggml_context* ctx = ggml_init(p);
-
-    const int latent = cfg.latent;
-    const int hidden = cfg.hidden;
-    struct ggml_tensor* in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, latent, batch);
-    ggml_set_input(in);
-
-    struct ggml_tensor* h = ggml_mul_mat(ctx, w.ac_fc1_w, in);
-    if (w.ac_fc1_b) h = ggml_add(ctx, h, w.ac_fc1_b);
-    h = ggml_rms_norm(ctx, h, 1e-6f);
-    h = ggml_mul(ctx, h, w.ac_norm);
-    h = ggml_mul_mat(ctx, w.ac_fc2_w, h);
-    if (w.ac_fc2_b) h = ggml_add(ctx, h, w.ac_fc2_b);
-
-    struct ggml_cgraph* gf = ggml_new_graph(ctx);
-    ggml_build_forward_expand(gf, h);
-
-    if (!vv::alloc_graph(gf)) { ggml_free(ctx); return {}; }
-    ggml_backend_tensor_set(in, x, 0, sizeof(float) * latent * batch);
-
-    std::vector<float> out;
-    if (vv::compute_graph_allocated(gf)) {
-        out.assign(static_cast<size_t>(hidden) * batch, 0.0f);
-        ggml_backend_tensor_get(h, out.data(), 0, sizeof(float) * out.size());
-    }
-    ggml_free(ctx);
-    return out;
 }
 
 namespace {
@@ -512,19 +483,8 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
     constexpr int kTextWindow   = 5;
     constexpr int kSpeechWindow = 6;
 
-    // ---- diffusion + RNG setup ----
-    DPMSolverConfig solver_cfg;
-    solver_cfg.num_train_timesteps = 1000;
-    solver_cfg.num_inference_steps = p.n_diffusion_steps;
-    solver_cfg.solver_order        = 2;
-    solver_cfg.lower_order_final   = true;
-    DPMSolverState solver_state;
-    dpm_solver_init(solver_cfg, &solver_state);
-
+    SpeechSampler sampler(p);
     const DiffusionHeadConfig dh_cfg = diffusion_head_config(cfg);
-
-    std::mt19937 rng(p.seed ? p.seed : std::random_device{}());
-    std::normal_distribution<float> norm(0.0f, 1.0f);
 
     std::vector<float> all_latents;
     all_latents.reserve(static_cast<size_t>(max_frames) * cfg.latent);
@@ -578,7 +538,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
             const int frame = total_frames;
         // 5a. Sample one speech latent from the diffusion head.
         std::vector<float> z(cfg.latent);
-        for (auto& v : z) v = norm(rng);
+        for (auto& v : z) v = sampler.norm(sampler.rng);
 
         std::vector<float> cond(static_cast<size_t>(hidden));
         std::memcpy(cond.data(), tlm_hidden_last.data(), sizeof(float) * hidden);
@@ -591,7 +551,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
         }
         if (dpm_solver_sample(z, cfg.latent, /*frames=*/1, /*batch=*/1,
                               cond, hidden,
-                              w.dh, dh_cfg, solver_cfg, solver_state,
+                              w.dh, dh_cfg, sampler.solver, sampler.state,
                               cond_neg, p.cfg_scale) != 0) {
             VV_LOG_ERROR("dpm_solver_sample failed at frame %d", frame);
             return -9;
@@ -601,7 +561,8 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
         all_latents.insert(all_latents.end(), z.begin(), z.end());
 
         // 5c. Project latent through connector → next-step embedding.
-        auto ac_embed = run_speech_connector(cfg, w, z.data(), /*batch=*/1);
+        auto ac_embed = detail::run_connector(w.ac_fc1_w, w.ac_fc1_b, w.ac_norm, w.ac_fc2_w,
+                                              w.ac_fc2_b, z.data(), cfg.latent, 1, hidden);
         if (ac_embed.size() != static_cast<size_t>(hidden)) {
             VV_LOG_ERROR("speech connector failed at frame %d", frame);
             return -9;

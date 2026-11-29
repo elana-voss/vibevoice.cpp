@@ -205,7 +205,7 @@ int encode_voices(const VibeVoiceModel& model, const VibeVoiceTTSParams& p,
                                  cfg.speech_bias, rng);
         auto ac_emb = detail::run_connector(w.ac_fc1_w, w.ac_fc1_b, w.ac_norm,
                                              w.ac_fc2_w, w.ac_fc2_b,
-                                             ac_lat, cfg.vae_dim, Tc, cfg.hidden);
+                                             ac_lat.data(), cfg.vae_dim, Tc, cfg.hidden);
         if (ac_emb.size() != static_cast<size_t>(cfg.hidden) * Tc) {
             VV_LOG_ERROR("tts_15b: connector output size mismatch on speaker %zu", s);
             return -6;
@@ -323,9 +323,10 @@ struct SpeechFeedback {
         if (!detail::run_encoder_chunk_streaming(m.st_enc, m.semantic_cfg, chunk, semantic,
                                                  &sem, &frames) || frames != 1) return false;
         lap(&t0, &ms->semantic);
-        *embed = run_speech_connector(cfg, m.w, z.data(), 1);
+        *embed = detail::run_connector(m.w.ac_fc1_w, m.w.ac_fc1_b, m.w.ac_norm, m.w.ac_fc2_w,
+                                       m.w.ac_fc2_b, z.data(), cfg.latent, 1, cfg.hidden);
         const auto sem_emb = detail::run_connector(m.sc_fc1_w, m.sc_fc1_b, m.sc_norm,
-                                                   m.sc_fc2_w, m.sc_fc2_b, sem,
+                                                   m.sc_fc2_w, m.sc_fc2_b, sem.data(),
                                                    m.semantic_vae_dim, 1, cfg.hidden);
         const size_t want = static_cast<size_t>(cfg.hidden);
         if (embed->size() != want || sem_emb.size() != want) return false;
@@ -358,13 +359,12 @@ int tts_15b_generate(VibeVoiceModel*            model,
     const auto& cfg = model->cfg;
     const int hidden = cfg.hidden;
     samples->clear();
-    std::mt19937 rng(p.seed ? p.seed : std::random_device{}());
-    std::normal_distribution<float> norm(0.0f, 1.0f);
+    SpeechSampler sampler(p);  // its noise draws the voices' first
 
     std::vector<int>   per_speaker_Tc;
     std::vector<float> features, embeds;
     int N = 0;
-    if (int rc = encode_voices(*model, p, &rng, &per_speaker_Tc, &features)) return rc;
+    if (int rc = encode_voices(*model, p, &sampler.rng, &per_speaker_Tc, &features)) return rc;
     if (int rc = embed_prompt(*model, text, per_speaker_Tc, features, &embeds, &N)) return rc;
 
     // Steps (tokens) after the prompt, by the model's rule; both caches hold them.
@@ -407,13 +407,6 @@ int tts_15b_generate(VibeVoiceModel*            model,
     if (p.verbose) std::fprintf(stderr, "[tts_15b] prompt %d tokens, %zu speaker(s), cfg %.2f\n",
                                 N, per_speaker_Tc.size(), static_cast<double>(p.cfg_scale));
 
-    DPMSolverConfig solver_cfg;
-    solver_cfg.num_train_timesteps = 1000;
-    solver_cfg.num_inference_steps = p.n_diffusion_steps;  // the caller set the default
-    solver_cfg.solver_order        = 2;
-    solver_cfg.lower_order_final   = true;
-    DPMSolverState solver_state;
-    dpm_solver_init(solver_cfg, &solver_state);
     const DiffusionHeadConfig dh_cfg = diffusion_head_config(cfg);
 
     SpeechFeedback feedback;
@@ -437,10 +430,10 @@ int tts_15b_generate(VibeVoiceModel*            model,
         std::vector<float> next(hidden);
         if (token == kSpeech15bDiffId) {
             std::vector<float> z(cfg.latent);
-            for (auto& v : z) v = norm(rng);
+            for (auto& v : z) v = sampler.norm(sampler.rng);
             if (dpm_solver_sample(z, cfg.latent, /*frames=*/1, /*batch=*/1,
-                                  pos.hidden_last, hidden, model->w.dh, dh_cfg, solver_cfg,
-                                  solver_state, neg.hidden_last, p.cfg_scale) != 0 ||
+                                  pos.hidden_last, hidden, model->w.dh, dh_cfg, sampler.solver,
+                                  sampler.state, neg.hidden_last, p.cfg_scale) != 0 ||
                 (lap(&t0, &ms.diffusion), !feedback.step(*model, z, samples, &next, &ms))) {
                 VV_LOG_ERROR("tts_15b: speech frame %d failed", frames);
                 return -12;

@@ -53,15 +53,8 @@ bool ModelLoader::load(const std::string& path) {
         return false;
     }
 
-    ForeignLayout layout;
-    const LayoutKind kind = read_audiocpp_layout(gguf_, &layout);
+    const LayoutKind kind = read_audiocpp_layout(gguf_, &foreign_);
     if (kind == LayoutKind::Error) return false;
-    if (kind == LayoutKind::AudioCpp) {
-        over_i32_ = std::move(layout.i32);
-        over_f32_ = std::move(layout.f32);
-        over_str_ = std::move(layout.str);
-        over_arr_ = std::move(layout.i32_arr);
-    }
 
     const int64_t n = gguf_get_n_tensors(gguf_);
     tensor_names_.reserve(static_cast<size_t>(n));
@@ -78,13 +71,13 @@ bool ModelLoader::load(const std::string& path) {
             retype(t, ggml_nelements(t) <= kSmallElems ? GGML_TYPE_F32 : GGML_TYPE_F16);
             from_bf16[i] = true;
         }
-        const std::string ours = kind == LayoutKind::AudioCpp ? layout.names[i] : name;
+        const std::string ours = kind == LayoutKind::AudioCpp ? foreign_.names[i] : name;
         if (ours.empty()) continue;
         tensor_names_.push_back(ours);
         tensor_by_name_.emplace(ours, t);
     }
     // A tied weight is a second name for the tensor, not a copy.
-    for (const auto& a : layout.aliases) {
+    for (const auto& a : foreign_.aliases) {
         auto it = tensor_by_name_.find(a.second);
         if (it != tensor_by_name_.end() && !tensor_by_name_.count(a.first)) {
             tensor_by_name_.emplace(a.first, it->second);
@@ -260,7 +253,7 @@ int64_t find_key(struct gguf_context* g, const std::string& key) {
 }  // namespace
 
 int32_t ModelLoader::get_i32(const std::string& key, int32_t def) const {
-    if (auto it = over_i32_.find(key); it != over_i32_.end()) return it->second;
+    if (auto it = foreign_.i32.find(key); it != foreign_.i32.end()) return it->second;
     if (!gguf_) return def;
     int64_t k = find_key(gguf_, key);
     if (k < 0) return def;
@@ -271,7 +264,7 @@ int32_t ModelLoader::get_i32(const std::string& key, int32_t def) const {
 }
 
 int64_t ModelLoader::get_i64(const std::string& key, int64_t def) const {
-    if (auto it = over_i32_.find(key); it != over_i32_.end()) return it->second;
+    if (auto it = foreign_.i32.find(key); it != foreign_.i32.end()) return it->second;
     if (!gguf_) return def;
     int64_t k = find_key(gguf_, key);
     if (k < 0) return def;
@@ -288,7 +281,7 @@ uint32_t ModelLoader::get_u32(const std::string& key, uint32_t def) const {
 }
 
 float ModelLoader::get_f32(const std::string& key, float def) const {
-    if (auto it = over_f32_.find(key); it != over_f32_.end()) return it->second;
+    if (auto it = foreign_.f32.find(key); it != foreign_.f32.end()) return it->second;
     if (!gguf_) return def;
     int64_t k = find_key(gguf_, key);
     if (k < 0) return def;
@@ -307,7 +300,7 @@ bool ModelLoader::get_bool(const std::string& key, bool def) const {
 }
 
 std::string ModelLoader::get_str(const std::string& key, const std::string& def) const {
-    if (auto it = over_str_.find(key); it != over_str_.end()) return it->second;
+    if (auto it = foreign_.str.find(key); it != foreign_.str.end()) return it->second;
     if (!gguf_) return def;
     int64_t k = find_key(gguf_, key);
     if (k < 0) return def;
@@ -317,7 +310,7 @@ std::string ModelLoader::get_str(const std::string& key, const std::string& def)
 }
 
 std::vector<int32_t> ModelLoader::get_i32_array(const std::string& key) const {
-    if (auto it = over_arr_.find(key); it != over_arr_.end()) return it->second;
+    if (auto it = foreign_.i32_arr.find(key); it != foreign_.i32_arr.end()) return it->second;
     std::vector<int32_t> out;
     if (!gguf_) return out;
     int64_t k = find_key(gguf_, key);

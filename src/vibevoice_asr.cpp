@@ -191,46 +191,6 @@ bool run_encoder_buf(const EncoderWeights& w, const AcousticConfig& cfg,
     return true;
 }
 
-// Run SpeechConnector: y = fc2(rmsnorm(fc1(x))).
-//   x: [latent_dim, T_compressed], output: [hidden, T_compressed]
-std::vector<float> run_connector(struct ggml_tensor* fc1_w,
-                                 struct ggml_tensor* fc1_b,
-                                 struct ggml_tensor* norm_w,
-                                 struct ggml_tensor* fc2_w,
-                                 struct ggml_tensor* fc2_b,
-                                 const std::vector<float>& x,
-                                 int latent_dim, int T, int hidden) {
-    struct ggml_init_params p {};
-    p.mem_size = ggml_tensor_overhead() * 256
-               + ggml_graph_overhead();
-    p.no_alloc = true;
-    struct ggml_context* ctx = ggml_init(p);
-
-    struct ggml_tensor* in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, latent_dim, T);
-    ggml_set_name(in, "connector_in");
-    ggml_set_input(in);
-    struct ggml_tensor* h = ggml_mul_mat(ctx, fc1_w, in);
-    if (fc1_b) h = ggml_add(ctx, h, fc1_b);
-    h = ggml_rms_norm(ctx, h, 1e-6f);
-    if (norm_w) h = ggml_mul(ctx, h, norm_w);
-    h = ggml_mul_mat(ctx, fc2_w, h);
-    if (fc2_b) h = ggml_add(ctx, h, fc2_b);
-
-    struct ggml_cgraph* gf = ggml_new_graph(ctx);
-    ggml_build_forward_expand(gf, h);
-
-    if (!vv::alloc_graph(gf)) { ggml_free(ctx); return {}; }
-    ggml_backend_tensor_set(in, x.data(), 0, sizeof(float) * x.size());
-
-    std::vector<float> out;
-    if (vv::compute_graph_allocated(gf)) {
-        out.assign(static_cast<size_t>(hidden) * T, 0.0f);
-        ggml_backend_tensor_get(h, out.data(), 0, sizeof(float) * out.size());
-    }
-    ggml_free(ctx);
-    return out;
-}
-
 // Compute lm_head logits for the LAST token only.
 std::vector<float> lm_head_logits_last(struct ggml_tensor* lm_head_w,
                                        const std::vector<float>& hidden_last,
@@ -282,11 +242,39 @@ std::vector<float> run_connector(struct ggml_tensor* fc1_w,
                                  struct ggml_tensor* norm_w,
                                  struct ggml_tensor* fc2_w,
                                  struct ggml_tensor* fc2_b,
-                                 const std::vector<float>& x,
+                                 const float* x,
                                  int latent_dim, int T, int hidden) {
-    return ::vv::run_connector(fc1_w, fc1_b, norm_w, fc2_w, fc2_b,
-                               x, latent_dim, T, hidden);
+    struct ggml_init_params p {};
+    p.mem_size = ggml_tensor_overhead() * 256
+               + ggml_graph_overhead();
+    p.no_alloc = true;
+    struct ggml_context* ctx = ggml_init(p);
+
+    struct ggml_tensor* in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, latent_dim, T);
+    ggml_set_name(in, "connector_in");
+    ggml_set_input(in);
+    struct ggml_tensor* h = ggml_mul_mat(ctx, fc1_w, in);
+    if (fc1_b) h = ggml_add(ctx, h, fc1_b);
+    h = ggml_rms_norm(ctx, h, 1e-6f);
+    if (norm_w) h = ggml_mul(ctx, h, norm_w);
+    h = ggml_mul_mat(ctx, fc2_w, h);
+    if (fc2_b) h = ggml_add(ctx, h, fc2_b);
+
+    struct ggml_cgraph* gf = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, h);
+
+    if (!vv::alloc_graph(gf)) { ggml_free(ctx); return {}; }
+    ggml_backend_tensor_set(in, x, 0, sizeof(float) * latent_dim * T);
+
+    std::vector<float> out;
+    if (vv::compute_graph_allocated(gf)) {
+        out.assign(static_cast<size_t>(hidden) * T, 0.0f);
+        ggml_backend_tensor_get(h, out.data(), 0, sizeof(float) * out.size());
+    }
+    ggml_free(ctx);
+    return out;
 }
+
 std::vector<float> lm_head_logits_last(struct ggml_tensor* lm_head_w,
                                        const std::vector<float>& hidden_last,
                                        int hidden, int vocab) {
@@ -377,12 +365,12 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
     // sampling entirely. (semantic also uses mean — std_dist_type='none'.)
 
     // ---- 3. connectors ----
-    auto ac_embed = run_connector(w.ac_fc1_w, w.ac_fc1_b, w.ac_norm,
-                                  w.ac_fc2_w, w.ac_fc2_b,
-                                  ac_latents, cfg.vae_dim, Tc, hidden);
-    auto sm_embed = run_connector(model->sc_fc1_w, model->sc_fc1_b, model->sc_norm,
-                                  model->sc_fc2_w, model->sc_fc2_b,
-                                  sm_latents, model->semantic_vae_dim, Tc, hidden);
+    auto ac_embed = detail::run_connector(w.ac_fc1_w, w.ac_fc1_b, w.ac_norm,
+                                          w.ac_fc2_w, w.ac_fc2_b,
+                                          ac_latents.data(), cfg.vae_dim, Tc, hidden);
+    auto sm_embed = detail::run_connector(model->sc_fc1_w, model->sc_fc1_b, model->sc_norm,
+                                          model->sc_fc2_w, model->sc_fc2_b,
+                                          sm_latents.data(), model->semantic_vae_dim, Tc, hidden);
 
     // ---- 4. sum into speech_features[Tc, hidden] ----
     std::vector<float> speech_features(static_cast<size_t>(hidden) * Tc);
@@ -427,26 +415,13 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
     }
 
     // ---- 6. embed input_ids and splice speech features ----
-    // lm_tok_embd lives on the active backend's buffer; read each row
-    // via ggml_backend_tensor_get (memcpy on CPU, DtoH on GPU).
     std::vector<float> text_embeds(static_cast<size_t>(hidden) * N);
-    const size_t row_bytes_embd = (w.lm_tok_embd->type == GGML_TYPE_F32)
-                                  ? sizeof(float) * hidden
-                                  : sizeof(ggml_fp16_t) * hidden;
-    std::vector<uint8_t> row_buf(row_bytes_embd);
-    auto fill_one = [&](int pos, int id) {
-        ggml_backend_tensor_get(w.lm_tok_embd, row_buf.data(),
-                                row_bytes_embd * static_cast<size_t>(id),
-                                row_bytes_embd);
-        if (w.lm_tok_embd->type == GGML_TYPE_F32) {
-            std::memcpy(&text_embeds[hidden * pos], row_buf.data(), row_bytes_embd);
-        } else if (w.lm_tok_embd->type == GGML_TYPE_F16) {
-            const ggml_fp16_t* src = reinterpret_cast<const ggml_fp16_t*>(row_buf.data());
-            for (int i = 0; i < hidden; ++i)
-                text_embeds[hidden * pos + i] = ggml_fp16_to_fp32(src[i]);
+    for (int i = 0; i < N; ++i) {
+        if (!read_tensor_row(w.lm_tok_embd, input_ids[i], hidden, &text_embeds[hidden * i])) {
+            VV_LOG_ERROR("asr: no F32/F16 embedding row for token %d", input_ids[i]);
+            return -12;
         }
-    };
-    for (int i = 0; i < N; ++i) fill_one(i, input_ids[i]);
+    }
     // Overwrite at speech_pad positions with the connector outputs.
     for (int k = 0; k < Tc; ++k) {
         std::memcpy(&text_embeds[hidden * pad_positions[k]],
@@ -674,23 +649,10 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
         generated.push_back(best_id);
         ++seen_count[best_id];
 
-        // Embed via the lm_tok_embd row. lm_tok_embd lives on the active
-        // backend's buffer, so read it via ggml_backend_tensor_get into a
-        // CPU staging buffer (on CPU backend that's a memcpy; on GPU it's
-        // a DtoH transfer).
         std::vector<float> emb(hidden);
-        const size_t row_bytes = (w.lm_tok_embd->type == GGML_TYPE_F32)
-                               ? sizeof(float) * hidden
-                               : sizeof(ggml_fp16_t) * hidden;
-        std::vector<uint8_t> row(row_bytes);
-        ggml_backend_tensor_get(w.lm_tok_embd, row.data(),
-                                row_bytes * static_cast<size_t>(best_id),
-                                row_bytes);
-        if (w.lm_tok_embd->type == GGML_TYPE_F32) {
-            std::memcpy(emb.data(), row.data(), row_bytes);
-        } else {
-            const ggml_fp16_t* src = reinterpret_cast<const ggml_fp16_t*>(row.data());
-            for (int i = 0; i < hidden; ++i) emb[i] = ggml_fp16_to_fp32(src[i]);
+        if (!read_tensor_row(w.lm_tok_embd, best_id, hidden, emb.data())) {
+            VV_LOG_ERROR("asr: no F32/F16 embedding row for token %d", best_id);
+            return -12;
         }
 
         // Single-token decode against the resident K/V cache. Same

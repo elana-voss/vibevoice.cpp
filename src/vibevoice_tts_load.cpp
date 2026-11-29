@@ -149,7 +149,7 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
     }
 
     if (is_realtime) {
-        // ---- TTS-specific: EOS classifier + diffusion head + acoustic decoder ----
+        // ---- Realtime: EOS classifier ----
         w.eos_fc1_w = m.tensor("eos.fc1.weight");
         w.eos_fc1_b = m.tensor("eos.fc1.bias");
         w.eos_fc2_w = m.tensor("eos.fc2.weight");
@@ -158,17 +158,17 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
             VV_LOG_ERROR("vibevoice_load: eos classifier missing");
             return false;
         }
-        const DiffusionHeadConfig dhc = diffusion_head_config(c);
-        if (!load_diffusion_head(m, "dh.", dhc, &w.dh)) return false;
+    }
+
+    if (is_realtime || is_15b) {
+        // ---- both speech models: diffusion head + acoustic decoder ----
+        if (!load_diffusion_head(m, "dh.", diffusion_head_config(c), &w.dh)) return false;
         if (!load_decoder(m, "at.dec", c.acoustic, &w.at_dec)) return false;
     }
 
     if (is_15b) {
-        // ---- 1.5B: single-stack LM + diffusion head + decoder + encoders ----
+        // ---- 1.5B: single-stack LM + encoders ----
         // No EOS classifier (uses LM logits + speech_end token instead).
-        const DiffusionHeadConfig dhc = diffusion_head_config(c);
-        if (!load_diffusion_head(m, "dh.", dhc, &w.dh)) return false;
-        if (!load_decoder(m, "at.dec", c.acoustic, &w.at_dec)) return false;
         // Single LM stack: stash its final RMSNorm in tlm_output_norm so the
         // run_qwen2_stack call site can reuse the same hook the realtime path
         // uses for the upper stack.

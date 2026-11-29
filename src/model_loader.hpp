@@ -8,6 +8,7 @@
 // names and settings translated by audiocpp_layout); BF16 tensors arrive as
 // F32 (small) or F16.
 
+#include "audiocpp_layout.hpp"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml.h"
@@ -73,11 +74,9 @@ private:
     ggml_backend_buffer_t     promote_buffer_ = nullptr;  // owns promoted weight data
     std::vector<std::string>  tensor_names_;
     std::unordered_map<std::string, struct ggml_tensor*> tensor_by_name_;
-    // Settings of an audio.cpp file, read before the gguf's own keys.
-    std::unordered_map<std::string, int32_t>              over_i32_;
-    std::unordered_map<std::string, float>                over_f32_;
-    std::unordered_map<std::string, std::string>          over_str_;
-    std::unordered_map<std::string, std::vector<int32_t>> over_arr_;
+    // An audio.cpp file's names and settings (its settings read before the
+    // gguf's own keys); empty for our own files.
+    ForeignLayout foreign_;
 };
 
 }  // namespace vv
