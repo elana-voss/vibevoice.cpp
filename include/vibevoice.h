@@ -1,6 +1,9 @@
 #ifndef VIBEVOICE_H
 #define VIBEVOICE_H
 
+/* The library's status codes, logging, version and WAV audio buffers;
+   synthesis and transcription are in vibevoice_capi.h. */
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -47,22 +50,6 @@ typedef void (*vv_log_cb)(vv_log_level lvl, const char* msg, void* user_data);
 VV_API void        vv_set_log_callback(vv_log_cb cb, void* user_data);
 VV_API const char* vv_version(void);
 
-/* ---------- forward decls ---------- */
-typedef struct vv_context vv_context;
-typedef struct vv_voice   vv_voice;
-
-/* ---------- context ---------- */
-typedef struct {
-    const char* model_path;     /* path to a .gguf model file */
-    int         n_threads;      /* 0 = use all logical cores */
-    int         gpu_layers;     /* reserved; 0 = CPU only */
-    bool        use_f16_kv;     /* default true */
-    uint32_t    seed;           /* 0 = random */
-} vv_context_params;
-
-VV_API vv_context_params vv_context_default_params(void);
-VV_API void              vv_free(vv_context* ctx);
-
 /* ---------- audio buffer ---------- */
 typedef struct {
     float*  samples;
@@ -75,30 +62,6 @@ VV_API void vv_audio_free(vv_audio* a);
 
 VV_API int vv_load_wav(const char* path, vv_audio* out);
 VV_API int vv_save_wav(const char* path, const vv_audio* in);
-
-/* ---------- voices (TTS) ---------- */
-VV_API void      vv_voice_free(vv_voice* v);
-
-/* ---------- TTS ---------- */
-typedef struct {
-    const vv_voice* voice;
-    int             n_diffusion_steps;  /* 0 = model default (5 for both models) */
-    float           cfg_scale;          /* 0 = model default (1.5 for both models) */
-    int             max_new_tokens;     /* safety cap; 0 = unbounded */
-    uint32_t        seed;               /* 0 = use ctx seed */
-} vv_tts_params;
-
-VV_API vv_tts_params vv_tts_default_params(void);
-
-/* ---------- ASR ---------- */
-typedef struct {
-    float temperature;     /* 0.0 = greedy */
-    int   max_new_tokens;  /* 0 = unbounded */
-    bool  greedy;
-} vv_asr_params;
-
-VV_API vv_asr_params vv_asr_default_params(void);
-VV_API void          vv_string_free(char* s);
 
 #ifdef __cplusplus
 }  /* extern "C" */

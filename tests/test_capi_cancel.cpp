@@ -9,6 +9,7 @@
 
 #include "vibevoice.h"
 #include "vibevoice_capi.h"
+#include "test_util.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -18,14 +19,6 @@
 #include <vector>
 
 namespace {
-
-bool file_ok(const char* p) {
-    if (!p || !*p) return false;
-    FILE* f = std::fopen(p, "rb");
-    if (!f) return false;
-    std::fclose(f);
-    return true;
-}
 
 std::vector<char> read_all(const std::string& path) {
     std::ifstream f(path, std::ios::binary);

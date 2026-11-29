@@ -1,4 +1,4 @@
-// include/vibevoice.h: default params and the frees of audio and strings;
+// include/vibevoice.h: the free of an audio buffer;
 // synthesis and transcription go through include/vibevoice_capi.h.
 
 #include "common.hpp"
@@ -9,38 +9,6 @@
 
 extern "C" {
 
-vv_context_params vv_context_default_params(void) {
-    vv_context_params p;
-    p.model_path  = nullptr;
-    p.n_threads   = 0;
-    p.gpu_layers  = 0;
-    p.use_f16_kv  = true;
-    p.seed        = 0;
-    return p;
-}
-
-vv_tts_params vv_tts_default_params(void) {
-    vv_tts_params p;
-    p.voice             = nullptr;
-    p.n_diffusion_steps = 0;     // model default
-    p.cfg_scale         = 0.0f;  // model default
-    p.max_new_tokens    = 0;
-    p.seed              = 0;
-    return p;
-}
-
-vv_asr_params vv_asr_default_params(void) {
-    vv_asr_params p;
-    p.temperature    = 0.0f;
-    p.max_new_tokens = 0;
-    p.greedy         = true;
-    return p;
-}
-
-void vv_free(vv_context* /*ctx*/) {}
-
-void vv_voice_free(vv_voice* /*v*/) {}
-
 void vv_audio_free(vv_audio* a) {
     if (!a) return;
     if (a->samples) std::free(a->samples);
@@ -48,10 +16,6 @@ void vv_audio_free(vv_audio* a) {
     a->n_samples   = 0;
     a->sample_rate = 0;
     a->channels    = 0;
-}
-
-void vv_string_free(char* s) {
-    if (s) std::free(s);
 }
 
 }  // extern "C"

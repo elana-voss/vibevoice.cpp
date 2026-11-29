@@ -3,7 +3,7 @@
 // embedded config.json, no BF16 tensor left, the speech scaling read (not 0)
 // and lm_head the token embedding itself.
 //
-// Skips with rc=77 when VIBEVOICE_AUDIOCPP_15B_MODEL is not set to the file
+// Skips with rc=77 when VIBEVOICE_TTS_15B_MODEL is not set to the file
 // (huggingface.co/audio-cpp/audio.cpp-gguf, VibeVoice-1.5B-GGUF).
 
 #include "model_loader.hpp"
@@ -14,10 +14,10 @@
 #include <cstdlib>
 
 int main() {
-    const char* path = std::getenv("VIBEVOICE_AUDIOCPP_15B_MODEL");
+    const char* path = std::getenv("VIBEVOICE_TTS_15B_MODEL");
     FILE* f = path && *path ? std::fopen(path, "rb") : nullptr;
     if (!f) {
-        std::fprintf(stderr, "skip: set VIBEVOICE_AUDIOCPP_15B_MODEL to audio.cpp's "
+        std::fprintf(stderr, "skip: set VIBEVOICE_TTS_15B_MODEL to audio.cpp's "
                              "vibevoice-1.5b-q8_0.gguf.\n");
         return 77;
     }

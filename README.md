@@ -170,10 +170,9 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DVIBEVOICE_GGML_CUDA=ON \
   -DVIBEVOICE_BUILD_TESTS=ON -DVIBEVOICE_TEST_LARGE=ON
 cmake --build build -j 4
 VIBEVOICE_TTS_MODEL=models/vibevoice-realtime-0.5B-q8_0.gguf \
-VIBEVOICE_MODEL=models/vibevoice-realtime-0.5B-q8_0.gguf \
 VIBEVOICE_TOKENIZER=models/tokenizer.gguf \
 VIBEVOICE_VOICE=models/voice-en-Emma.gguf \
-VIBEVOICE_AUDIOCPP_15B_MODEL=models/vibevoice-1.5b-q8_0.gguf \
+VIBEVOICE_TTS_15B_MODEL=models/vibevoice-1.5b-q8_0.gguf \
   ctest --test-dir build --output-on-failure
 ```
 

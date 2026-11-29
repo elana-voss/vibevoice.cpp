@@ -2,9 +2,8 @@
 #define VIBEVOICE_SPEECH_HELPERS_HPP
 
 // Speech-pipeline helpers the ASR, the 1.5B (vibevoice_tts_15b.cpp) and the
-// Realtime-0.5B (vibevoice_tts.cpp, the connector) share. Implementations
-// live in src/vibevoice_asr.cpp; this header hoists their declarations out
-// of its anonymous namespace.
+// Realtime-0.5B (vibevoice_tts.cpp, the connector) share; implemented in
+// src/vibevoice_speech_helpers.cpp.
 
 #include "acoustic_tokenizer.hpp"
 

@@ -10,6 +10,7 @@
 // VIBEVOICE_TEST_LARGE in CMake.
 
 #include "vibevoice_capi.h"
+#include "test_util.hpp"
 
 #include <cctype>
 #include <cstdio>
@@ -20,13 +21,6 @@
 #include <string>
 
 namespace {
-
-bool file_ok(const char* p) {
-    if (!p || !*p) return false;
-    FILE* f = std::fopen(p, "rb");
-    if (!f) return false;
-    std::fclose(f); return true;
-}
 
 std::set<std::string> word_set(const std::string& s) {
     std::string clean;

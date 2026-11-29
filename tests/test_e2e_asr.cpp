@@ -11,6 +11,7 @@
 #include "ggml-cpu.h"
 #include "vibevoice_asr.hpp"
 #include "vibevoice_tts.hpp"
+#include "test_util.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -19,13 +20,6 @@
 #include <vector>
 
 namespace {
-bool file_ok(const char* p) {
-    if (!p || !*p) return false;
-    FILE* f = std::fopen(p, "rb");
-    if (!f) return false;
-    std::fclose(f); return true;
-}
-
 // Run an encoder graph: input audio [T, channels=1, B=1] -> latents.
 bool run_encoder(const vv::EncoderWeights& w, const vv::AcousticConfig& cfg,
                  const std::vector<float>& audio,

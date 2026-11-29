@@ -7,11 +7,12 @@
 //   3. voice B under another name takes the store and equals render 2's.
 // Voice B is voice A reversed in time, written as a WAV beside A's copy.
 //
-// Needs VIBEVOICE_AUDIOCPP_15B_MODEL (1.5B gguf), VIBEVOICE_TOKENIZER and
+// Needs VIBEVOICE_TTS_15B_MODEL (1.5B gguf), VIBEVOICE_TOKENIZER and
 // VIBEVOICE_REF_WAV; a missing one skips (77) by name.
 
 #include "audio_io.hpp"
 #include "vibevoice_tts.hpp"
+#include "test_util.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -21,14 +22,6 @@
 #include <vector>
 
 namespace {
-
-bool file_ok(const char* p) {
-    if (!p || !*p) return false;
-    FILE* f = std::fopen(p, "rb");
-    if (!f) return false;
-    std::fclose(f);
-    return true;
-}
 
 bool write_wav(const std::string& path, std::vector<float> samples) {
     vv_audio a{samples.data(), samples.size(), vv::kVibeVoiceSampleRate, 1};
@@ -46,11 +39,11 @@ int render(vv::VibeVoiceModel* model, const std::string& wav, std::vector<float>
 }  // namespace
 
 int main() {
-    const char* model_path = std::getenv("VIBEVOICE_AUDIOCPP_15B_MODEL");
+    const char* model_path = std::getenv("VIBEVOICE_TTS_15B_MODEL");
     const char* tok_path   = std::getenv("VIBEVOICE_TOKENIZER");
     const char* ref_wav    = std::getenv("VIBEVOICE_REF_WAV");
     if (!file_ok(model_path) || !file_ok(tok_path) || !file_ok(ref_wav)) {
-        std::fprintf(stderr, "skip: test_15b_voice_store needs VIBEVOICE_AUDIOCPP_15B_MODEL, "
+        std::fprintf(stderr, "skip: test_15b_voice_store needs VIBEVOICE_TTS_15B_MODEL, "
                              "VIBEVOICE_TOKENIZER and VIBEVOICE_REF_WAV\n");
         return 77;
     }

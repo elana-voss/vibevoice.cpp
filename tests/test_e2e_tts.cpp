@@ -6,12 +6,13 @@
 //   - non-empty audio is produced
 //   - amplitude is in a sane (non-silent, non-clipped) range
 //
-// Skips (return 77) unless both VIBEVOICE_MODEL and VIBEVOICE_TOKENIZER env
+// Skips (return 77) unless both VIBEVOICE_TTS_MODEL and VIBEVOICE_TOKENIZER env
 // vars point at valid files. The fp32 gguf is large (~3.8 GB for the
 // realtime variant) so this isn't run by default in CI.
 
 #include "tokenizer.hpp"
 #include "vibevoice_tts.hpp"
+#include "test_util.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -19,21 +20,12 @@
 #include <string>
 #include <vector>
 
-namespace {
-bool file_ok(const char* p) {
-    if (!p || !*p) return false;
-    FILE* f = std::fopen(p, "rb");
-    if (!f) return false;
-    std::fclose(f); return true;
-}
-}  // namespace
-
 int main() {
-    const char* model_env = std::getenv("VIBEVOICE_MODEL");
+    const char* model_env = std::getenv("VIBEVOICE_TTS_MODEL");
     const char* tok_env   = std::getenv("VIBEVOICE_TOKENIZER");
     if (!file_ok(model_env) || !file_ok(tok_env)) {
         std::fprintf(stderr,
-                     "skip: set VIBEVOICE_MODEL and VIBEVOICE_TOKENIZER to "
+                     "skip: set VIBEVOICE_TTS_MODEL and VIBEVOICE_TOKENIZER to "
                      "validated gguf paths.\n");
         return 77;
     }

@@ -11,6 +11,7 @@
 // VIBEVOICE_VOICE are all set. Gated by VIBEVOICE_TEST_LARGE in CMake.
 
 #include "vibevoice_capi.h"
+#include "test_util.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -19,14 +20,6 @@
 #include <vector>
 
 namespace {
-
-bool file_ok(const char* p) {
-    if (!p || !*p) return false;
-    FILE* f = std::fopen(p, "rb");
-    if (!f) return false;
-    std::fclose(f);
-    return true;
-}
 
 // Read a 16-bit PCM WAV, stripping the canonical 44-byte header, into int16.
 // vv_capi_tts writes exactly this layout (drwav RIFF/PCM16, mono, 24 kHz).

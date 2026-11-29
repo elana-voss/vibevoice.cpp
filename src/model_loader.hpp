@@ -70,8 +70,6 @@ public:
     // The tensor names as the file stores them, by gguf index.
     std::vector<std::string> file_tensor_names() const;
 
-    // Raw access if a caller needs more.
-    struct gguf_context* gguf_ctx() const { return gguf_; }
     struct ggml_context* ggml_ctx() const { return ctx_; }
 
 private:

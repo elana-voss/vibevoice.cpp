@@ -13,7 +13,6 @@ std::pair<uint64_t, size_t> VoiceStore::key_of(const std::vector<float>& samples
 }
 
 bool VoiceStore::find(const std::pair<uint64_t, size_t>& key, Entry* out) const {
-    std::lock_guard<std::mutex> lock(mu_);
     const auto it = entries_.find(key);
     if (it == entries_.end()) return false;
     *out = it->second;
@@ -22,12 +21,10 @@ bool VoiceStore::find(const std::pair<uint64_t, size_t>& key, Entry* out) const 
 }
 
 void VoiceStore::put(const std::pair<uint64_t, size_t>& key, const Entry& e) {
-    std::lock_guard<std::mutex> lock(mu_);
     entries_[key] = e;
 }
 
 int VoiceStore::hits() const {
-    std::lock_guard<std::mutex> lock(mu_);
     return hits_;
 }
 

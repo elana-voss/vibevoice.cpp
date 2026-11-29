@@ -3,25 +3,18 @@
 // requests. Each load must succeed, and the second load of A must equal the
 // first (a loader kept between calls refused any second file).
 //
-// Needs VIBEVOICE_MODEL (Realtime-0.5B gguf), VIBEVOICE_VOICE and
+// Needs VIBEVOICE_TTS_MODEL (Realtime-0.5B gguf), VIBEVOICE_VOICE and
 // VIBEVOICE_VOICE_B (two different voice ggufs). A missing one fails: this
 // test is built only with VIBEVOICE_TEST_LARGE, where the files are expected.
 
 #include "vibevoice_tts.hpp"
+#include "test_util.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 
 namespace {
-
-bool file_ok(const char* p) {
-    if (!p || !*p) return false;
-    FILE* f = std::fopen(p, "rb");
-    if (!f) return false;
-    std::fclose(f);
-    return true;
-}
 
 bool same_voice(const vv::VibeVoiceVoice& a, const vv::VibeVoiceVoice& b) {
     if (a.seq_lm != b.seq_lm || a.seq_tlm != b.seq_tlm) return false;
@@ -35,11 +28,11 @@ bool same_voice(const vv::VibeVoiceVoice& a, const vv::VibeVoiceVoice& b) {
 }  // namespace
 
 int main() {
-    const char* model_env = std::getenv("VIBEVOICE_MODEL");
+    const char* model_env = std::getenv("VIBEVOICE_TTS_MODEL");
     const char* a_env     = std::getenv("VIBEVOICE_VOICE");
     const char* b_env     = std::getenv("VIBEVOICE_VOICE_B");
     if (!file_ok(model_env) || !file_ok(a_env) || !file_ok(b_env)) {
-        std::fprintf(stderr, "FAIL: set VIBEVOICE_MODEL, VIBEVOICE_VOICE and "
+        std::fprintf(stderr, "FAIL: set VIBEVOICE_TTS_MODEL, VIBEVOICE_VOICE and "
                              "VIBEVOICE_VOICE_B to existing files\n");
         return 1;
     }

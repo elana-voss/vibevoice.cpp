@@ -70,6 +70,7 @@ set(VIBEVOICE_SOURCES
     src/voice_store.cpp
     src/vibevoice_tts_load.cpp
     src/vibevoice_asr.cpp
+    src/vibevoice_speech_helpers.cpp
 )
 
 set(VIBEVOICE_PUBLIC_HEADERS

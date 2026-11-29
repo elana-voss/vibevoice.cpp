@@ -13,6 +13,7 @@
 
 #include "tokenizer.hpp"
 #include "model_loader.hpp"
+#include "test_util.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -22,11 +23,6 @@
 #include <vector>
 
 namespace {
-
-bool file_ok(const std::string& path) {
-    std::ifstream f(path);
-    return f.good();
-}
 
 // Tiny ad-hoc JSON parser sufficient for our reference jsonl:
 //   {"text": "...", "ids": [int, ...]}
@@ -110,7 +106,7 @@ int main() {
     const std::string gguf   = fix + "/tokenizer.gguf";
     const std::string jsonl  = fix + "/tokenizer_reference.jsonl";
 
-    if (!file_ok(gguf) || !file_ok(jsonl)) {
+    if (!file_ok(gguf.c_str()) || !file_ok(jsonl.c_str())) {
         std::fprintf(stderr,
                      "test_tokenizer: skipping — missing fixtures.\n"
                      "  expected: %s\n"

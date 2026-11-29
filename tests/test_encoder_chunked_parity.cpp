@@ -24,6 +24,7 @@
 #include "ggml-cpu.h"
 #include "ggml.h"
 #include "vibevoice_tts.hpp"
+#include "test_util.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -33,13 +34,6 @@
 #include <vector>
 
 namespace {
-
-bool file_ok(const char* p) {
-    if (!p || !*p) return false;
-    FILE* f = std::fopen(p, "rb");
-    if (!f) return false;
-    std::fclose(f); return true;
-}
 
 // Run the encoder on a full audio buffer in one ggml graph.
 // Returns latents in [vae_dim, T_compressed] row-major (vae_dim innermost).

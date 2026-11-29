@@ -16,21 +16,12 @@
 
 #include "tokenizer.hpp"
 #include "vibevoice_tts.hpp"
+#include "test_util.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
-
-namespace {
-bool file_ok(const char* p) {
-    if (!p || !*p) return false;
-    FILE* f = std::fopen(p, "rb");
-    if (!f) return false;
-    std::fclose(f);
-    return true;
-}
-}  // namespace
 
 int main() {
     const char* model_env = std::getenv("VIBEVOICE_TTS_MODEL");

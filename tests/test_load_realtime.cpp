@@ -38,7 +38,7 @@ void expect_lm(std::vector<Expect>* out, const std::string& prefix, int n_layers
 }  // namespace
 
 int main() {
-    const char* path = std::getenv("VIBEVOICE_MODEL");
+    const char* path = std::getenv("VIBEVOICE_TTS_MODEL");
     std::string p   = path ? path : "models/vibevoice-realtime-0.5B.gguf";
 
     FILE* f = std::fopen(p.c_str(), "rb");

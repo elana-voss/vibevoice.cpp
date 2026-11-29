@@ -11,6 +11,7 @@
 
 #include "backend.hpp"
 #include "vibevoice_tts.hpp"
+#include "test_util.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -18,14 +19,6 @@
 #include <vector>
 
 namespace {
-
-bool file_ok(const char* p) {
-    if (!p || !*p) return false;
-    FILE* f = std::fopen(p, "rb");
-    if (!f) return false;
-    std::fclose(f);
-    return true;
-}
 
 // Returns the number of failing places checked, or -1 on a wrong result.
 int sweep(const char* name, vv::VibeVoiceModel* model, const vv::VibeVoiceTTSParams& p,
