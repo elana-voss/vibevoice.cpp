@@ -44,19 +44,12 @@ hf download mudler/vibevoice.cpp-models --local-dir models
     --tokenizer models/tokenizer.gguf \
     --text "Hello from CUDA." --out hello.wav
 
-# ASR
-./build/bin/vibevoice-cli asr \
-    --model     models/vibevoice-asr-q8_0.gguf \
-    --tokenizer models/tokenizer.gguf \
-    --audio     hello.wav
-
-# Full closed-loop ctest (~16 GB total; uses ~13 GB VRAM with q8_0 ASR)
+# The model tests (configure with -DVIBEVOICE_TEST_LARGE=ON)
 VIBEVOICE_TTS_MODEL=$PWD/models/vibevoice-realtime-0.5B-q8_0.gguf \
 VIBEVOICE_VOICE=$PWD/models/voice-en-Carter_man.gguf \
-VIBEVOICE_ASR_MODEL=$PWD/models/vibevoice-asr-q8_0.gguf \
 VIBEVOICE_TOKENIZER=$PWD/models/tokenizer.gguf \
 VIBEVOICE_CLI=$PWD/build/bin/vibevoice-cli \
-ctest --test-dir build -R "test_closed_loop|test_long_form_asr|test_capi|test_encoder_chunked_parity" --output-on-failure
+ctest --test-dir build -R "test_e2e_tts|test_capi_stream|test_capi_cancel" --output-on-failure
 ```
 
 ## Notes

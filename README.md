@@ -31,8 +31,7 @@ loads as downloaded:
   [huggingface.co/mudler/vibevoice.cpp-models](https://huggingface.co/mudler/vibevoice.cpp-models),
   needed by both
 
-All figures below were measured with these files on an 8 GB GPU (CUDA). The
-ASR model was not measured here.
+All figures below were measured with these files on an 8 GB GPU (CUDA).
 
 ## Default settings
 

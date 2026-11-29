@@ -1,7 +1,7 @@
 #ifndef VIBEVOICE_SPEECH_HELPERS_HPP
 #define VIBEVOICE_SPEECH_HELPERS_HPP
 
-// Speech-pipeline helpers the ASR, the 1.5B (vibevoice_tts_15b.cpp) and the
+// Speech-pipeline helpers the 1.5B (vibevoice_tts_15b.cpp) and the
 // Realtime-0.5B (vibevoice_tts.cpp, the connector) share; implemented in
 // src/vibevoice_speech_helpers.cpp.
 
@@ -13,8 +13,7 @@ struct ggml_tensor;
 
 namespace vv::detail {
 
-// Long-form encoder forward, identical chunking and streaming-cache
-// behaviour as ASR. Returns false on failure; on success `*latents` holds
+// Long-form encoder forward, chunked with a streaming cache. Returns false on failure; on success `*latents` holds
 // `vae_dim * (*T_compressed)` floats and `*T_compressed` is the number of
 // compressed frames (= ceil(samples / 3200)).
 bool run_encoder_buf(const EncoderWeights& w, const AcousticConfig& cfg,

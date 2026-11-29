@@ -1,7 +1,7 @@
 // vibevoice_capi.cpp - flat C ABI implementation.
 //
-// Wraps the C++ orchestrators (vv::vibevoice_load, vv::vibevoice_tts_generate,
-// vv::vibevoice_asr_transcribe) in a single global-state surface that
+// Wraps the C++ orchestrators (vv::vibevoice_load, vv::vibevoice_tts_generate)
+// in a single global-state surface that
 // LocalAI's purego backends consume (see vibevoice_capi.h).
 // Each fault returns its own vv_status code (vibevoice.h).
 
@@ -9,13 +9,11 @@
 
 #include "audio_io.hpp"
 #include "common.hpp"
-#include "vibevoice_asr.hpp"
 #include "vibevoice_tts.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -25,7 +23,6 @@ namespace {
 
 struct GlobalEngine {
     std::unique_ptr<vv::VibeVoiceModel> tts;
-    std::unique_ptr<vv::VibeVoiceModel> asr;
     std::unique_ptr<vv::VibeVoiceVoice> voice;
     std::string                          voice_path_loaded;
     int                                  n_threads = 4;
@@ -59,7 +56,6 @@ bool ensure_voice_loaded(GlobalEngine& g, const char* voice_path) {
 extern "C" {
 
 int vv_capi_load(const char* tts_model_path,
-                 const char* asr_model_path,
                  const char* tokenizer_path,
                  const char* voice_path,
                  int         n_threads) {
@@ -70,48 +66,28 @@ int vv_capi_load(const char* tts_model_path,
         VV_LOG_ERROR("vv_capi_load: tokenizer_path is required");
         return VV_ERR_INVALID_ARG;
     }
-    if ((!tts_model_path || !tts_model_path[0]) &&
-        (!asr_model_path || !asr_model_path[0])) {
-        VV_LOG_ERROR("vv_capi_load: at least one of tts_model_path or asr_model_path is required");
+    if (!tts_model_path || !tts_model_path[0]) {
+        VV_LOG_ERROR("vv_capi_load: tts_model_path is required");
         return VV_ERR_INVALID_ARG;
     }
 
     g.tts.reset();
-    g.asr.reset();
     g.voice.reset();
     g.voice_path_loaded.clear();
     g.n_threads = n_threads > 0 ? n_threads : 4;
 
-    // Each VibeVoiceModel has its own Tokenizer member, but the tokenizer
-    // backing data is loaded from the same gguf each time and `load_from_file`
-    // refuses to run twice on a single Tokenizer instance. We use a fresh
-    // Tokenizer per model — both load OK because each is a different
-    // instance.
-    if (tts_model_path && tts_model_path[0]) {
-        auto m = std::make_unique<vv::VibeVoiceModel>();
-        if (!vv::vibevoice_load(tts_model_path, m.get())) {
-            VV_LOG_ERROR("vv_capi_load: TTS model load failed: %s", tts_model_path);
-            return VV_ERR_MODEL_LOAD;
-        }
-        if (!m->tokenizer.load_from_file(tokenizer_path)) {
-            VV_LOG_ERROR("vv_capi_load: TTS tokenizer load failed: %s", tokenizer_path);
-            return VV_ERR_TOKENIZER;
-        }
-        g.tts = std::move(m);
+    // A fresh model, so its Tokenizer loads once (`load_from_file` refuses
+    // to run twice on one instance).
+    auto m = std::make_unique<vv::VibeVoiceModel>();
+    if (!vv::vibevoice_load(tts_model_path, m.get())) {
+        VV_LOG_ERROR("vv_capi_load: TTS model load failed: %s", tts_model_path);
+        return VV_ERR_MODEL_LOAD;
     }
-
-    if (asr_model_path && asr_model_path[0]) {
-        auto m = std::make_unique<vv::VibeVoiceModel>();
-        if (!vv::vibevoice_load(asr_model_path, m.get())) {
-            VV_LOG_ERROR("vv_capi_load: ASR model load failed: %s", asr_model_path);
-            return VV_ERR_MODEL_LOAD;
-        }
-        if (!m->tokenizer.load_from_file(tokenizer_path)) {
-            VV_LOG_ERROR("vv_capi_load: ASR tokenizer load failed: %s", tokenizer_path);
-            return VV_ERR_TOKENIZER;
-        }
-        g.asr = std::move(m);
+    if (!m->tokenizer.load_from_file(tokenizer_path)) {
+        VV_LOG_ERROR("vv_capi_load: TTS tokenizer load failed: %s", tokenizer_path);
+        return VV_ERR_TOKENIZER;
     }
+    g.tts = std::move(m);
 
     if (voice_path && voice_path[0]) {
         if (!ensure_voice_loaded(g, voice_path)) return VV_ERR_VOICE_LOAD;
@@ -267,57 +243,11 @@ int vv_capi_tts_stream(const char* text,
     return 0;
 }
 
-int vv_capi_asr(const char* src_wav_path,
-                char*       out_json,
-                size_t      out_capacity,
-                int         max_new_tokens) {
-    auto& g = engine();
-    std::lock_guard<std::mutex> lk(g.mu);
-    if (!g.asr)                    return VV_ERR_NO_ASR_MODEL;
-    if (!src_wav_path || !out_json || out_capacity == 0) return VV_ERR_INVALID_ARG;
-
-    std::vector<float> audio;
-    if (vv::load_wav_24k_mono(src_wav_path, &audio) != 0 || audio.empty()) {
-        VV_LOG_ERROR("vv_capi_asr: failed to load wav: %s", src_wav_path);
-        return VV_ERR_AUDIO;
-    }
-
-    vv::VibeVoiceASRParams p;
-    p.max_new_tokens     = max_new_tokens > 0 ? max_new_tokens : 256;
-    p.repetition_penalty = 1.0f;
-    p.no_repeat_ngram    = 0;
-    p.verbose            = false;
-
-    std::string transcript;
-    int rc = vv::vibevoice_asr_transcribe(g.asr.get(), audio, p, &transcript);
-    if (rc != 0) {
-        VV_LOG_ERROR("vv_capi_asr: transcribe rc=%d", rc);
-        return rc;
-    }
-    if (transcript.empty()) {
-        out_json[0] = '\0';
-        return 0;
-    }
-
-    const size_t need = transcript.size() + 1;  // +1 for NUL
-    if (need > out_capacity) {
-        // Write the prefix that fits, NUL-terminate, and report the
-        // required size negatively so the caller can grow + retry.
-        std::memcpy(out_json, transcript.data(), out_capacity - 1);
-        out_json[out_capacity - 1] = '\0';
-        return -static_cast<int>(need);
-    }
-    std::memcpy(out_json, transcript.data(), transcript.size());
-    out_json[transcript.size()] = '\0';
-    return static_cast<int>(transcript.size());
-}
-
 void vv_capi_unload(void) {
     auto& g = engine();
     std::lock_guard<std::mutex> lk(g.mu);
     g.voice.reset();
     g.tts.reset();
-    g.asr.reset();
     g.voice_path_loaded.clear();
 }
 

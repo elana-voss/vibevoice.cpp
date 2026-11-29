@@ -92,7 +92,7 @@ struct VibeVoiceWeights {
 
 // Per-layer KV cache stored on the CPU as raw float buffers. Each layer
 // holds k, v of shape [head_dim, n_kv_heads, past_len, B=1] in ggml's
-// convention. Shared by both the TTS and ASR orchestrators.
+// convention. Shared by the 0.5B's and the 1.5B's generation.
 struct LayerKV {
     std::vector<float> k;
     std::vector<float> v;
@@ -106,10 +106,10 @@ struct VibeVoiceModel {
     DPMSolverGraphs  solver_graphs;    // the speech sampler's state on w.dh
     Tokenizer        tokenizer;        // optional, set externally
 
-    // Set during vibevoice_load: "realtime-0.5b", "asr-7b", or "vibepod-1.5b".
+    // Set during vibevoice_load: "realtime-0.5b" or "1.5b".
     std::string      variant;
 
-    // ---- ASR-specific weights (only populated when variant == "asr-7b") ----
+    // ---- The 1.5B's encoders, semantic connector and LM head (unset for the 0.5B) ----
     EncoderWeights   at_enc;
     EncoderWeights   st_enc;
     AcousticConfig   semantic_cfg;

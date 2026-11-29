@@ -189,9 +189,7 @@ void settings_from_config(const json& cfg, ForeignLayout* out) {
     const bool has_lm_head = has_prefix(names, "lm_head");
     std::string variant;
     if (arch.find("Streaming") != std::string::npos || n_tts > 0) variant = "realtime-0.5b";
-    else if (arch.find("ASR") != std::string::npos)                variant = "asr-7b";
     else if (has_prefix(names, "dh.") && has_prefix(names, "at.dec.")) variant = "1.5b";
-    else if (has_lm_head)                                          variant = "asr-7b";
     else variant = cfg.value("model_type", std::string("vibevoice"));
     out->str["vibevoice.variant"] = variant;
 

@@ -45,31 +45,24 @@ add_test(NAME test_layers COMMAND ${CMAKE_COMMAND}
 add_test(NAME test_layers_prose COMMAND ${CMAKE_COMMAND}
          -DROOT=${VV_FIXTURES_DIR}/layers_prose -P ${CMAKE_CURRENT_SOURCE_DIR}/layers.cmake)
 vv_add_test(test_e2e_tts)
-vv_add_test(test_e2e_asr)
-# Closed-loop TTS→ASR roundtrip. Requires both model gguf files (~16 GB),
-# so it's gated by VIBEVOICE_TEST_LARGE. When the env vars are missing the
+# Large tests need the model gguf files, so they are gated by VIBEVOICE_TEST_LARGE. When the env vars are missing the
 # test exits 77 (= ctest skip) so it stays green for everyone else.
 if(VIBEVOICE_TEST_LARGE)
-    vv_add_test(test_closed_loop)
-    vv_add_test(test_long_form_asr)
-    vv_add_test(test_capi)
     vv_add_test(test_encoder_chunked_parity)
     vv_add_test(test_decoder_chunked_parity)
     vv_add_test(test_generate_stream_parity)
     vv_add_test(test_capi_stream)
     vv_add_test(test_15b_smoke)
-    vv_add_test(test_15b_closed_loop)
     vv_add_test(test_15b_multispeaker)
     vv_add_test(test_voice_switch)
     vv_add_test(test_capi_cancel)
     vv_add_test(test_15b_voice_store)
-    set_tests_properties(test_closed_loop test_long_form_asr test_capi
-                         test_encoder_chunked_parity test_decoder_chunked_parity
+    set_tests_properties(test_encoder_chunked_parity test_decoder_chunked_parity
                          test_generate_stream_parity test_capi_stream
-                         test_15b_smoke test_15b_closed_loop test_15b_multispeaker
+                         test_15b_smoke test_15b_multispeaker
                          test_15b_voice_store
                          PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 set_tests_properties(test_tokenizer test_sconvt_streaming test_load_realtime test_load_15b
-                     test_e2e_tts test_e2e_asr test_load_audiocpp test_alloc_failure
+                     test_e2e_tts test_load_audiocpp test_alloc_failure
                      PROPERTIES SKIP_RETURN_CODE 77)

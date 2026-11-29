@@ -2,7 +2,7 @@
 #define VIBEVOICE_H
 
 /* The library's status codes, logging, version and WAV audio buffers;
-   synthesis and transcription are in vibevoice_capi.h. */
+   synthesis is in vibevoice_capi.h. */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -25,7 +25,9 @@ extern "C" {
 /* ---------- status codes ---------- */
 /* Every return of the library is one of these: one code per fault, each value
    once (tests/test_status_codes.cpp checks the list). The error logged before
-   the return says where the fault happened. */
+   the return says where the fault happened. The values of removed codes
+   (-12, -25, -38, -39: transcription's) stay unused, so no value changes
+   meaning. */
 #define VV_STATUS_LIST(X)                                                        \
     X(VV_OK,                       0) /* success */                             \
     X(VV_ERR_GENERIC,             -1) /* unspecified; no path returns it */     \
@@ -39,7 +41,6 @@ extern "C" {
     X(VV_ERR_MODEL_LOAD,          -9) /* a model file failed to load */         \
     X(VV_ERR_VOICE_LOAD,         -10) /* a voice file failed to load */         \
     X(VV_ERR_NO_TTS_MODEL,       -11) /* no speech model loaded */              \
-    X(VV_ERR_NO_ASR_MODEL,       -12) /* no ASR model loaded */                 \
     X(VV_ERR_NO_VOICE,           -13) /* the 0.5B was given no voice */         \
     X(VV_ERR_NO_REF_AUDIO,       -14) /* the 1.5B was given no reference WAV */ \
     X(VV_ERR_WRONG_VARIANT,      -15) /* the model is not of the needed kind */ \
@@ -52,7 +53,6 @@ extern "C" {
     X(VV_ERR_EMBED_DTYPE,        -22) /* the embedding table's type unsupported */ \
     X(VV_ERR_CONTEXT_FULL,       -23) /* the prompt fills the model's positions */ \
     X(VV_ERR_KV_ALLOC,           -24) /* the K/V cache could not be allocated */ \
-    X(VV_ERR_GRAPH_ALLOC,        -25) /* a compute graph's buffer not allocated */ \
     X(VV_ERR_LM_PROMPT,          -26) /* the language model failed on the prompt */ \
     X(VV_ERR_TLM_PROMPT,         -27) /* the 0.5B's TTS-LM failed on the text */ \
     X(VV_ERR_LM_STEP,            -28) /* a generation step of the LM failed */  \
@@ -65,8 +65,6 @@ extern "C" {
     X(VV_ERR_CONNECTOR,          -35) /* a speech connector gave the wrong size */ \
     X(VV_ERR_DECODER,            -36) /* the acoustic decoder failed */         \
     X(VV_ERR_ACOUSTIC_ENCODER,   -37) /* the acoustic encoder failed */         \
-    X(VV_ERR_SEMANTIC_ENCODER,   -38) /* the semantic encoder failed */         \
-    X(VV_ERR_ENCODER_MISMATCH,   -39) /* the two encoders' frame counts differ */ \
     X(VV_ERR_PAD_COUNT,          -40) /* the prompt's pad tokens differ from the frames */ \
     X(VV_ERR_WAV_WRITE,          -41) /* a WAV file could not be written */     \
     X(VV_ERR_RESAMPLE,           -42) /* resampling failed */

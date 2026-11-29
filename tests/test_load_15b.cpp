@@ -109,8 +109,8 @@ int main() {
     }
 
     // Encoder side: 1.5B has both at.enc and st.enc (used for voice prep).
-    // Spot-check stem + head; the per-stage blocks are exercised by the
-    // existing ASR encoder tests.
+    // Spot-check stem + head; the per-stage blocks are exercised by
+    // test_encoder_chunked_parity.
     for (const char* s : {"at.enc.stem.weight", "at.enc.stem.bias",
                           "at.enc.head.weight", "at.enc.head.bias",
                           "st.enc.stem.weight", "st.enc.stem.bias",

@@ -6,17 +6,12 @@
 // for the next chunk; that makes chunked encoding bit-identical (modulo
 // floating-point noise) to a single-shot encode.
 //
-// Our v1 chunked path (`run_encoder_buf` in src/vibevoice_asr.cpp) is
-// streamless: each chunk re-pads causally with zeros on the left, so the
-// first ~6 input samples of every non-first chunk are wrong, and that
-// error propagates downstream (smaller magnitude with each downsample,
-// but visible). This test pins what we want to be true once the streaming
-// cache lands: max-abs of (single_shot - chunked) < some small tolerance.
+// Our chunked path (`run_encoder_buf` in src/vibevoice_speech_helpers.cpp,
+// which encodes the 1.5B's reference voice) carries the per-conv1d cache
+// between chunks; this test pins max-abs of (single_shot - chunked) under a
+// small tolerance, on the 1.5B model's acoustic encoder.
 //
-// Today this test is EXPECTED TO FAIL — it'll succeed once #41 (streaming-
-// cache parity with upstream) ships.
-//
-// Skips (rc=77) unless VIBEVOICE_ASR_MODEL is set. Gated by
+// Skips (rc=77) unless VIBEVOICE_TTS_15B_MODEL is set. Gated by
 // VIBEVOICE_TEST_LARGE in CMake.
 
 #include "acoustic_tokenizer.hpp"
@@ -35,33 +30,36 @@
 
 namespace {
 
-// Run the encoder on a full audio buffer in one ggml graph.
+// Run the encoder on a full audio buffer in one ggml graph, on the active
+// backend (the model's weights live there).
 // Returns latents in [vae_dim, T_compressed] row-major (vae_dim innermost).
 bool encode(const vv::EncoderWeights& w, const vv::AcousticConfig& cfg,
             const std::vector<float>& audio,
             std::vector<float>* out_latents,
             int* out_T_compressed) {
     struct ggml_init_params p {};
-    // 64 KB / sample (matches the run_encoder_single_shot pool).
-    p.mem_size = std::max<size_t>(1ull << 30,
-                                  static_cast<size_t>(audio.size()) * 64ull * 1024);
-    p.no_alloc = false;
+    p.mem_size = ggml_tensor_overhead() * 16384
+               + ggml_graph_overhead_custom(16384, false);
+    p.no_alloc = true;
     struct ggml_context* ctx = ggml_init(p);
     if (!ctx) return false;
     const int T = static_cast<int>(audio.size());
     struct ggml_tensor* x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, T, 1, 1);
-    std::memcpy(x->data, audio.data(), sizeof(float) * T);
     struct ggml_tensor* y_raw = vv::encoder_forward(ctx, x, w, cfg);
     struct ggml_tensor* y = ggml_cont(ctx, ggml_permute(ctx, y_raw, 1, 0, 2, 3));
     struct ggml_cgraph* gf = ggml_new_graph_custom(ctx, 16384, false);
     ggml_build_forward_expand(gf, y);
-    if (ggml_graph_compute_with_ctx(ctx, gf, 4) != GGML_STATUS_SUCCESS) {
-        ggml_free(ctx); return false;
+    ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
+    if (!in_buf) { ggml_free(ctx); return false; }
+    ggml_backend_tensor_set(x, audio.data(), 0, sizeof(float) * T);
+    if (!vv::compute_graph(gf)) {
+        ggml_backend_buffer_free(in_buf); ggml_free(ctx); return false;
     }
     const int latent_dim = static_cast<int>(y->ne[0]);
     *out_T_compressed = static_cast<int>(y->ne[1]);
     out_latents->assign(static_cast<size_t>(latent_dim) * (*out_T_compressed), 0.0f);
-    std::memcpy(out_latents->data(), y->data, sizeof(float) * out_latents->size());
+    ggml_backend_tensor_get(y, out_latents->data(), 0, sizeof(float) * out_latents->size());
+    ggml_backend_buffer_free(in_buf);
     ggml_free(ctx);
     return true;
 }
@@ -69,10 +67,10 @@ bool encode(const vv::EncoderWeights& w, const vv::AcousticConfig& cfg,
 }  // namespace
 
 int main() {
-    const char* model_env = std::getenv("VIBEVOICE_ASR_MODEL");
+    const char* model_env = std::getenv("VIBEVOICE_TTS_15B_MODEL");
     if (!file_ok(model_env)) {
         std::fprintf(stderr,
-            "skip: set VIBEVOICE_ASR_MODEL to a converted asr-7b gguf path\n");
+            "skip: set VIBEVOICE_TTS_15B_MODEL to a converted 1.5B gguf path\n");
         return 77;
     }
 
@@ -81,18 +79,20 @@ int main() {
         std::fprintf(stderr, "FAIL: load %s\n", model_env);
         return 1;
     }
-    if (model.variant != "asr-7b") {
-        std::fprintf(stderr, "FAIL: expected asr-7b, got %s\n", model.variant.c_str());
+    if (model.variant != "1.5b") {
+        std::fprintf(stderr, "FAIL: expected 1.5b, got %s\n", model.variant.c_str());
         return 2;
     }
 
-    // Synthetic audio: 8 s of mixed sines so each conv layer sees structure
-    // (a single tone leaves most channels at zero and hides streaming bugs
-    // because zero × anything = 0).
+    // Synthetic audio: 64000 samples (2.67 s) of mixed sines so each conv
+    // layer sees structure (a single tone leaves most channels at zero and
+    // hides streaming bugs because zero × anything = 0). One graph on CUDA
+    // takes at most 65535 samples (ggml-cuda's IM2COL grid; see
+    // run_encoder_buf), so the single-shot reference stays under it.
     constexpr int kSampleRate    = 24000;
     constexpr int kCompressRatio = 3200;
-    constexpr int kSeconds       = 8;
-    const int T = kSeconds * kSampleRate;
+    constexpr int kChunks        = 4;
+    const int T = kChunks * 5 * kCompressRatio;
     std::vector<float> audio(T);
     for (int i = 0; i < T; ++i) {
         const float t = static_cast<float>(i) / kSampleRate;
@@ -101,7 +101,7 @@ int main() {
                 + 0.05f * std::sin(2.0f * 3.14159265f * 3000.0f * t);
     }
 
-    // ---- Reference: single-shot encode of the full 8 s ----
+    // ---- Reference: single-shot encode of the whole buffer ----
     std::vector<float> ref_latents;
     int ref_Tc = 0;
     std::printf("encoding single-shot (%d samples)…\n", T);
@@ -111,13 +111,13 @@ int main() {
     const int latent_dim = static_cast<int>(ref_latents.size() / std::max(ref_Tc, 1));
     std::printf("single-shot: shape [%d, %d]\n", ref_Tc, latent_dim);
 
-    // ---- Chunked: split the same audio into N=4 chunks (2 s each), encode
+    // ---- Chunked: split the same audio into 4 chunks (5 frames each), encode
     // each through encoder_forward_streaming with a shared StreamingCache,
     // concat the latents along the time axis. With the streaming cache,
     // every conv1d's left context for chunk K is the tail of chunk K-1, so
     // the concatenated output should match the single-shot reference up to
     // floating-point noise.
-    const int chunk_samples = (kSeconds / 4) * kSampleRate;
+    const int chunk_samples = T / kChunks;
     std::vector<float> chunked_latents;
     int chunked_Tc = 0;
     vv::StreamingCache cache;

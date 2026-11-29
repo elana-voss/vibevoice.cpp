@@ -5,7 +5,7 @@
 // LocalAI's go-purego backends expect (see backend/go/qwen3-tts-cpp/cpp/).
 //
 // Lifetime model: a single global engine, one load_model() per process,
-// many tts() / asr() calls. Mirrors qwen3-tts-cpp exactly so a purego
+// many tts() calls. Mirrors qwen3-tts-cpp exactly so a purego
 // dlsym lookup and `purego.RegisterLibFunc` finds these symbols by name.
 //
 // Why a separate flat ABI instead of the existing vibevoice.h:
@@ -25,11 +25,10 @@
 extern "C" {
 #endif
 
-// Loads the engine. Either or both model paths can be NULL:
-//   tts_model_path  - realtime-0.5b gguf, required for vv_capi_tts.
-//   asr_model_path  - asr-7b gguf,        required for vv_capi_asr.
-//   tokenizer_path  - tokenizer gguf,     required for either.
-//   voice_path      - voice gguf,         required for vv_capi_tts.
+// Loads the engine:
+//   tts_model_path  - realtime-0.5b or 1.5b gguf, required.
+//   tokenizer_path  - tokenizer gguf,     required.
+//   voice_path      - voice gguf (realtime-0.5b), may be NULL.
 //                     Multiple voices: re-call with a different path,
 //                     or pass NULL here and a per-call voice path to
 //                     vv_capi_tts.
@@ -37,7 +36,6 @@ extern "C" {
 // Returns 0 on success, non-zero error code otherwise. Idempotent —
 // calling twice replaces the engine.
 int vv_capi_load(const char* tts_model_path,
-                 const char* asr_model_path,
                  const char* tokenizer_path,
                  const char* voice_path,
                  int         n_threads);
@@ -119,30 +117,14 @@ int vv_capi_tts_stream(const char* text,
                        vv_pcm_cb   on_pcm,
                        void*       user);
 
-// Transcribe `src_wav_path` into a JSON string written into the caller-
-// owned `out_json` buffer of size `out_capacity`. The JSON is the same
-// shape the model produces, e.g.
-//   [{"Start":0.0,"End":2.8,"Speaker":0,"Content":"…"}]
-// Returns:
-//    > 0 on success — the number of bytes written (excluding the NUL
-//                     terminator). The buffer is always NUL-terminated.
-//      0 if no transcription was produced.
-//    < 0 on error (see vv_status in vibevoice.h for the enum).
-//   If out_capacity is smaller than the produced JSON, returns the
-//   negative of the required size and writes the prefix that fit.
-int vv_capi_asr(const char* src_wav_path,
-                char*       out_json,
-                size_t      out_capacity,
-                int         max_new_tokens);
-
 // Free engine state. Optional — process exit also frees it.
 void vv_capi_unload(void);
 
 // Build / version info. Returns a pointer to a static string; do not free.
 const char* vv_capi_version(void);
 
-// Deprecated: voice-cloning via the realtime-0.5B + ASR-7B path is not
-// supported; the public realtime weights ship without encoders. Load
+// Deprecated: voice-cloning via the realtime-0.5B is not supported; the
+// public realtime weights ship without encoders. Load
 // a 1.5B gguf and call vv_capi_tts with `ref_audio_path` instead.
 int vv_capi_voice_clone(const char* src_wav_path,
                         const char* dst_voice_gguf_path,

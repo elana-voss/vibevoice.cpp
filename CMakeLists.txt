@@ -69,7 +69,6 @@ set(VIBEVOICE_SOURCES
     src/vibevoice_tts_15b.cpp
     src/voice_store.cpp
     src/vibevoice_tts_load.cpp
-    src/vibevoice_asr.cpp
     src/vibevoice_speech_helpers.cpp
 )
 

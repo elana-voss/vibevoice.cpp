@@ -191,7 +191,7 @@ bool Tokenizer::load_from_file(const std::string& path) {
     // ggml context, so the loader doesn't need to outlive this call. A
     // previously-static thread_local instance prevented re-loading the
     // tokenizer in the same process (e.g. the C-API engine wants both
-    // a TTS and an ASR Tokenizer instance).
+    // a Tokenizer instance per model).
     ModelLoader loader;
     return loader.load(path) && load(loader);
 }

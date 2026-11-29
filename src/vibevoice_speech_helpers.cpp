@@ -1,6 +1,6 @@
 // The speech pipeline's shared steps: the acoustic and semantic encoders'
 // long-form forward (single shot, or chunked with a streaming cache), the
-// speech connector and the last-token LM head. The ASR, the 1.5B
+// speech connector and the last-token LM head. The 1.5B
 // (vibevoice_tts_15b.cpp) and the Realtime-0.5B (vibevoice_tts.cpp, the
 // connector) call them through vibevoice_speech_helpers.hpp.
 #include "vibevoice_speech_helpers.hpp"

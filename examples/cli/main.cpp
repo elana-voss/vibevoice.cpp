@@ -1,14 +1,11 @@
-// vibevoice-cli — text-to-speech and (later) ASR command-line front-end.
+// vibevoice-cli — the text-to-speech command-line front-end.
 
 #include "audio_io.hpp"
 #include "model_loader.hpp"
 #include "tokenizer.hpp"
 #include "vibevoice.h"
-#include "vibevoice_asr.hpp"
 #include "vibevoice_tts.hpp"
 
-#include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -23,7 +20,6 @@ void print_usage(const char* argv0) {
         "\n"
         "commands:\n"
         "  tts     synthesize speech from text\n"
-        "  asr     transcribe audio to JSON\n"
         "  version print version and exit\n"
         "  help    print this message\n"
         "\n"
@@ -49,13 +45,6 @@ void print_usage(const char* argv0) {
         "                      1.0 disables CFG)\n"
         "  --seed N            RNG seed for noise (default 1234; 0 = random)\n"
         "  --verbose           print per-frame progress\n"
-        "\n"
-        "asr options:\n"
-        "  --model <path>      path to vibevoice-asr.gguf (required)\n"
-        "  --tokenizer <path>  path to tokenizer.gguf (required)\n"
-        "  --audio <path>      path to input WAV (required, mono ≥16 kHz)\n"
-        "  --max-new-tokens N  cap generated tokens (default 256)\n"
-        "  --verbose           print encoder + decode stats\n"
         "\n"
         "%s\n",
         argv0, vv_version());
@@ -249,69 +238,6 @@ int cmd_tts(int argc, char** argv) {
     return 0;
 }
 
-int cmd_asr(int argc, char** argv) {
-    std::string model_path, tok_path, wav_path;
-    int  max_new_tokens = 256;
-    bool verbose = false;
-
-    for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
-        if      (a == "--model"     && (i + 1 < argc)) model_path = argv[++i];
-        else if (a == "--tokenizer" && (i + 1 < argc)) tok_path   = argv[++i];
-        else if (a == "--audio"     && (i + 1 < argc)) wav_path   = argv[++i];
-        else if (a == "--max-new-tokens" && (i + 1 < argc)) max_new_tokens = std::atoi(argv[++i]);
-        else if (a == "--verbose")                       verbose = true;
-        else if (a == "-h" || a == "--help") { std::fprintf(stderr, "see `%s help`\n", argv[0]); return 0; }
-        else { std::fprintf(stderr, "asr: unknown arg: %s\n", a.c_str()); return 1; }
-    }
-    if (model_path.empty() || tok_path.empty() || wav_path.empty()) {
-        std::fprintf(stderr, "asr: --model, --tokenizer, --audio are required\n");
-        return 1;
-    }
-
-    using clk = std::chrono::steady_clock;
-    auto t0 = clk::now();
-
-    std::vector<float> audio;
-    if (vv::load_wav_24k_mono(wav_path, &audio) != VV_OK || audio.empty()) {
-        std::fprintf(stderr, "asr: failed to load %s\n", wav_path.c_str());
-        return 2;
-    }
-    const double audio_sec = audio.size() / 24000.0;
-    std::fprintf(stderr, "asr: loaded %zu samples (%.2fs)\n", audio.size(), audio_sec);
-
-    vv::VibeVoiceModel model;
-    if (!vv::vibevoice_load(model_path, &model)) {
-        std::fprintf(stderr, "asr: failed to load model\n");
-        return 3;
-    }
-    if (!model.tokenizer.load_from_file(tok_path)) {
-        std::fprintf(stderr, "asr: failed to load tokenizer\n");
-        return 4;
-    }
-    auto t1 = clk::now();
-
-    vv::VibeVoiceASRParams p;
-    p.max_new_tokens = max_new_tokens;
-    p.verbose        = verbose;
-
-    std::string transcript;
-    int rc = vv::vibevoice_asr_transcribe(&model, audio, p, &transcript);
-    if (rc != 0) { std::fprintf(stderr, "asr: rc=%d\n", rc); return 5; }
-    auto t2 = clk::now();
-
-    std::printf("%s\n", transcript.c_str());
-
-    using ms = std::chrono::duration<double, std::milli>;
-    const double load_ms = ms(t1 - t0).count();
-    const double infer_ms = ms(t2 - t1).count();
-    std::fprintf(stderr,
-                 "asr: timing  load=%.1fs  inference=%.1fs  audio=%.1fs  RTF=%.3f\n",
-                 load_ms / 1000.0, infer_ms / 1000.0, audio_sec,
-                 (infer_ms / 1000.0) / std::max(audio_sec, 1e-9));
-    return 0;
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -320,7 +246,6 @@ int main(int argc, char** argv) {
     if (cmd == "-h" || cmd == "--help" || cmd == "help") { print_usage(argv[0]); return 0; }
     if (cmd == "-v" || cmd == "--version" || cmd == "version") return cmd_version();
     if (cmd == "tts") return cmd_tts(argc - 1, argv + 1);
-    if (cmd == "asr") return cmd_asr(argc - 1, argv + 1);
     std::fprintf(stderr, "unknown command: %s\n", argv[1]);
     print_usage(argv[0]);
     return 1;

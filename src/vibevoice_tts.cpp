@@ -98,9 +98,8 @@ bool run_qwen2_stack(const VibeVoiceConfig& cfg,
 
     struct ggml_cgraph* gf = ggml_new_graph_custom(ctx, 16384, false);
     // Interleave per-layer cpys (cpy_v_li MUST be in the graph before
-    // attention_(li+1) is added through k_write[li+1]'s expansion - same
-    // ordering rule as the ASR prefill, see test_qwen2_resident chain28
-    // one-graph case).
+    // attention_(li+1) is added through k_write[li+1]'s expansion - see
+    // test_qwen2_resident chain28 one-graph case).
     for (size_t li = 0; li < layers.size(); ++li) {
         ggml_build_forward_expand(gf, k_writes[li]);
         ggml_build_forward_expand(gf, v_writes[li]);

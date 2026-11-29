@@ -112,12 +112,12 @@ int main() {
     const char* tmp = std::getenv("TEMP");
     const std::string out_dir = (tmp && *tmp) ? tmp : ".";
 
-    if (vv_capi_load(m05, nullptr, tok, voice, 0) != 0) {
+    if (vv_capi_load(m05, tok, voice, 0) != 0) {
         std::fprintf(stderr, "FAIL: load 0.5B\n");
         return 10;
     }
     if (int r = check_model("05b", voice, nullptr, out_dir)) return 10 + r;
-    if (vv_capi_load(m15, nullptr, tok, nullptr, 0) != 0) {
+    if (vv_capi_load(m15, tok, nullptr, 0) != 0) {
         std::fprintf(stderr, "FAIL: load 1.5B\n");
         return 20;
     }

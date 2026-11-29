@@ -1,5 +1,5 @@
-// Loading a VibeVoice GGUF, one loader per variant (Realtime-0.5B, 1.5B,
-// ASR-7B) over shared parts, and a Realtime voice file (its cached K/V and
+// Loading a VibeVoice GGUF, one loader per variant (Realtime-0.5B, 1.5B)
+// over shared parts, and a Realtime voice file (its cached K/V and
 // last hidden states); our files and audio.cpp's alike (ModelLoader
 // translates the latter). Split from vibevoice_tts.cpp,
 // which runs the generation.
@@ -144,7 +144,7 @@ bool load_head_and_decoder(const ModelLoader& m, const VibeVoiceConfig& c,
            load_decoder(m, "at.dec", c.acoustic, &w->at_dec);
 }
 
-// The 1.5B's and ASR's: the acoustic and semantic encoders, the semantic
+// The 1.5B's: the acoustic and semantic encoders, the semantic
 // connector and lm_head; the model's acoustic config takes the encoder depths.
 bool load_encoders(const ModelLoader& m, VibeVoiceModel* out) {
     auto& c = out->cfg;
@@ -237,15 +237,6 @@ bool load_15b(const ModelLoader& m, VibeVoiceModel* out) {
     return load_encoders(m, out);
 }
 
-// ASR-7B: one LM stack, the encoders, the final norm (no head or decoder).
-bool load_asr(const ModelLoader& m, VibeVoiceModel* out) {
-    auto& w = out->w;
-    if (!load_lm(m, out->cfg, &w) || !load_acoustic_connector(m, &w) ||
-        !load_encoders(m, out)) return false;
-    w.tlm_output_norm = m.tensor("lm.output_norm.weight");
-    return true;
-}
-
 // The first scalar of a speech scaling buffer (fp32 or fp16; the loader
 // retyped any BF16), read from the backend (memcpy on CPU, DtoH on GPU).
 float load_scalar(struct ggml_tensor* t) {
@@ -271,7 +262,6 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
     bool ok;
     if (out->variant == "realtime-0.5b") ok = load_realtime(m, out);
     else if (out->variant == "1.5b")     ok = load_15b(m, out);
-    else if (out->variant == "asr-7b")   ok = load_asr(m, out);
     // Any other variant: what every variant has.
     else ok = load_lm(m, out->cfg, &out->w) && load_acoustic_connector(m, &out->w);
     if (!ok) return false;

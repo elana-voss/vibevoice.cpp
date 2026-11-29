@@ -62,7 +62,7 @@ int main() {
 
     std::printf("[capi-stream] %s\n", vv_capi_version());
 
-    int rc = vv_capi_load(tts, /*asr=*/nullptr, tok, voice, /*n_threads=*/0);
+    int rc = vv_capi_load(tts, tok, voice, /*n_threads=*/0);
     if (rc != 0) { std::fprintf(stderr, "FAIL: vv_capi_load rc=%d\n", rc); return 1; }
 
     const char*    text  = "Hello world this is a streaming parity test.";
