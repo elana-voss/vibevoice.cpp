@@ -210,7 +210,13 @@ int main() {
     // should be fp16 accumulation noise inside each conv1d. Tolerate up to
     // 1 % relative RMSE — anything worse means the cache is missing a
     // layer or saving the wrong slice.
-    if (rmse / std::max(rms_ref, 1e-12) > 0.01) {
+    if (!std::isfinite(sum_sq_diff) || !std::isfinite(sum_sq_ref) || !(rms_ref > 0.0)) {
+        std::fprintf(stderr,
+            "FAIL: encoder output is NaN, infinite or all zero (rms_ref=%.4f rmse=%.4f)\n",
+            rms_ref, rmse);
+        return 7;
+    }
+    if (rmse / rms_ref > 0.01) {
         std::fprintf(stderr,
             "FAIL: chunked encoder diverges from single-shot. "
             "max_abs=%.4f rmse=%.4f rms_ref=%.4f rmse/rms=%.3f\n",

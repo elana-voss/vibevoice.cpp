@@ -1,5 +1,5 @@
 // include/vibevoice.h: the free of an audio buffer;
-// synthesis and transcription go through include/vibevoice_capi.h.
+// synthesis goes through include/vibevoice_capi.h.
 
 #include "common.hpp"
 #include "vibevoice.h"
