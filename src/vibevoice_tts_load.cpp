@@ -231,7 +231,7 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
         if (!w.tlm_output_norm) w.tlm_output_norm = m.tensor("lm.output_norm.weight");
     }
 
-    // ---- speech scaling buffers (handle fp32 or fp16) ----
+    // ---- speech scaling buffers (fp32 or fp16; the loader retyped any BF16) ----
     // Tensors live on the active backend's buffer; read the first scalar
     // via ggml_backend_tensor_get (memcpy on CPU, DtoH on GPU).
     auto load_scalar = [](struct ggml_tensor* t) -> float {
@@ -245,11 +245,6 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
             ggml_fp16_t h = 0;
             ggml_backend_tensor_get(t, &h, 0, sizeof(ggml_fp16_t));
             return ggml_fp16_to_fp32(h);
-        }
-        if (t->type == GGML_TYPE_BF16) {
-            ggml_bf16_t h {};
-            ggml_backend_tensor_get(t, &h, 0, sizeof(ggml_bf16_t));
-            return ggml_bf16_to_fp32(h);
         }
         return 0.0f;
     };

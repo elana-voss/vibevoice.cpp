@@ -21,86 +21,6 @@ void timestep_sinusoidal(float t, int freq_size, float* out) {
     }
 }
 
-namespace {
-
-// Slice along the innermost (ne[0]) dim: returns [chunk, ne1, ne2] view.
-inline struct ggml_tensor* slice0(struct ggml_context* ctx,
-                                  struct ggml_tensor*  t,
-                                  int64_t              chunk,
-                                  int64_t              idx) {
-    struct ggml_tensor* v = ggml_view_3d(
-            ctx, t,
-            chunk, t->ne[1], t->ne[2],
-            t->nb[1], t->nb[2],
-            idx * chunk * ggml_type_size(t->type));
-    return ggml_cont(ctx, v);
-}
-
-// modulate(x, shift, scale) = x * (1 + scale) + shift
-inline struct ggml_tensor* modulate(struct ggml_context* ctx,
-                                    struct ggml_tensor*  x,
-                                    struct ggml_tensor*  shift,
-                                    struct ggml_tensor*  scale) {
-    struct ggml_tensor* xs = ggml_mul(ctx, x, scale);
-    struct ggml_tensor* xy = ggml_add(ctx, x, xs);
-    return ggml_add(ctx, xy, shift);
-}
-
-// SwiGLU: down(silu(gate(x)) * up(x))
-inline struct ggml_tensor* swiglu(struct ggml_context*     ctx,
-                                  struct ggml_tensor*      x,
-                                  const HeadLayerWeights&  w) {
-    struct ggml_tensor* g = ggml_mul_mat(ctx, w.ffn_gate, x);
-    struct ggml_tensor* u = ggml_mul_mat(ctx, w.ffn_up,   x);
-    g = ggml_silu(ctx, g);
-    g = ggml_mul(ctx, g, u);
-    return ggml_mul_mat(ctx, w.ffn_down, g);
-}
-
-struct ggml_tensor* head_layer_forward(struct ggml_context*    ctx,
-                                       struct ggml_tensor*     x,
-                                       struct ggml_tensor*     c,
-                                       const HeadLayerWeights& l,
-                                       int                     hidden,
-                                       float                   eps) {
-    // m = adaln(silu(c))   shape [3*hidden, frames, B]
-    struct ggml_tensor* m = ggml_silu(ctx, c);
-    m = ggml_mul_mat(ctx, l.adaln, m);
-
-    struct ggml_tensor* shift = slice0(ctx, m, hidden, 0);
-    struct ggml_tensor* scale = slice0(ctx, m, hidden, 1);
-    struct ggml_tensor* gate  = slice0(ctx, m, hidden, 2);
-
-    // RMSNorm + per-channel scale
-    struct ggml_tensor* xn = ggml_rms_norm(ctx, x, eps);
-    xn = ggml_mul(ctx, xn, l.norm);
-
-    struct ggml_tensor* mod = modulate(ctx, xn, shift, scale);
-    struct ggml_tensor* f   = swiglu(ctx, mod, l);
-    f = ggml_mul(ctx, f, gate);
-    return ggml_add(ctx, x, f);
-}
-
-struct ggml_tensor* final_layer_forward(struct ggml_context*       ctx,
-                                        struct ggml_tensor*        x,
-                                        struct ggml_tensor*        c,
-                                        const DiffusionHeadWeights& w,
-                                        int                        hidden,
-                                        float                      eps) {
-    // m = adaln_final(silu(c))   shape [2*hidden, frames, B]
-    struct ggml_tensor* m = ggml_silu(ctx, c);
-    m = ggml_mul_mat(ctx, w.final_adaln, m);
-
-    struct ggml_tensor* shift = slice0(ctx, m, hidden, 0);
-    struct ggml_tensor* scale = slice0(ctx, m, hidden, 1);
-
-    struct ggml_tensor* xn  = ggml_rms_norm(ctx, x, eps);  // no learnable weight
-    struct ggml_tensor* mod = modulate(ctx, xn, shift, scale);
-    return ggml_mul_mat(ctx, w.final_proj, mod);
-}
-
-}  // namespace
-
 bool load_diffusion_head(const ModelLoader&            m,
                          const std::string&            prefix,
                          const DiffusionHeadConfig&    cfg,
@@ -138,35 +58,6 @@ bool load_diffusion_head(const ModelLoader&            m,
         }
     }
     return true;
-}
-
-struct ggml_tensor* diffusion_head_forward(struct ggml_context*        ctx,
-                                           struct ggml_tensor*         noisy,
-                                           struct ggml_tensor*         cond,
-                                           struct ggml_tensor*         t_sin,
-                                           const DiffusionHeadWeights& w,
-                                           const DiffusionHeadConfig&  cfg) {
-    const int hidden = cfg.hidden;
-
-    // x = noisy_proj @ noisy   [latent → hidden]
-    struct ggml_tensor* x = ggml_mul_mat(ctx, w.noisy_proj, noisy);
-
-    // t_emb = lin2(silu(lin1(t_sin)))
-    struct ggml_tensor* t_emb = ggml_mul_mat(ctx, w.t_embed_lin1, t_sin);
-    t_emb = ggml_silu(ctx, t_emb);
-    t_emb = ggml_mul_mat(ctx, w.t_embed_lin2, t_emb);
-    // shape [hidden, B]; reshape to [hidden, 1, B] for broadcast over `frames`
-    t_emb = ggml_reshape_3d(ctx, t_emb, hidden, 1, t_emb->ne[1]);
-
-    // c = cond_proj @ cond + t_emb(broadcast)
-    struct ggml_tensor* c = ggml_mul_mat(ctx, w.cond_proj, cond);
-    c = ggml_add(ctx, c, t_emb);
-
-    for (const auto& l : w.layers) {
-        x = head_layer_forward(ctx, x, c, l, hidden, cfg.eps);
-    }
-    x = final_layer_forward(ctx, x, c, w, hidden, cfg.eps);
-    return x;
 }
 
 struct ggml_tensor* head_temb(struct ggml_context* ctx, struct ggml_tensor* t_sin,

@@ -34,8 +34,7 @@ namespace vv {
 //                  offset kvs.past_len, then kvs.past_len is advanced.
 // `out_hidden`:    if non-null, all output hidden states ([hidden * n_new_tokens])
 // `out_hidden_last`: if non-null, only the last token's hidden state ([hidden])
-bool run_qwen2_stack(struct ggml_context* /*ctx_ext*/,
-                     const VibeVoiceConfig& cfg,
+bool run_qwen2_stack(const VibeVoiceConfig& cfg,
                      const std::vector<Qwen2LayerWeights>& layers,
                      struct ggml_tensor*  output_norm,
                      int                  pos_start,
@@ -302,24 +301,6 @@ std::vector<float> decode_latent_sequence(const VibeVoiceConfig&  cfg,
     ggml_backend_buffer_free(in_buf);
     ggml_free(ctx);
     return samples;
-}
-
-std::vector<float> decode_latents(const VibeVoiceConfig&  cfg,
-                                  const VibeVoiceWeights& w,
-                                  const float*            latents,
-                                  int                     n_frames) {
-    std::vector<float> audio;
-    StreamingCache cache;
-    for (int done = 0; done < n_frames;) {
-        const int n = std::min(kMaxDecodeFrames, n_frames - done);
-        std::vector<float> piece;
-        if (!run_decoder_chunk_streaming(cfg, w, latents + static_cast<size_t>(done) * cfg.latent,
-                                         n, cache, done == 0, done + n == n_frames, &piece))
-            return {};
-        audio.insert(audio.end(), piece.begin(), piece.end());
-        done += n;
-    }
-    return audio;
 }
 
 // One streaming chunk on the decoder graph kept in `cache` (built on its
@@ -604,7 +585,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
 
             // LM forward
             std::vector<float> lm_hidden;
-            if (!run_qwen2_stack(nullptr, cfg, w.lm_layers, /*output_norm=*/nullptr,
+            if (!run_qwen2_stack(cfg, w.lm_layers, /*output_norm=*/nullptr,
                                  lm_pos, win, emb_win.data(), &kv_lm,
                                  &lm_hidden, nullptr)) return -6;
             lm_pos += win;
@@ -613,7 +594,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
             std::vector<float> tlm_in = lm_hidden;
             add_input_type_embedding(cfg, w, win, /*type=*/1, tlm_in.data());
 
-            if (!run_qwen2_stack(nullptr, cfg, w.tlm_layers,
+            if (!run_qwen2_stack(cfg, w.tlm_layers,
                                  /*output_norm=*/w.tlm_output_norm,
                                  tlm_pos, win, tlm_in.data(), &kv_tlm,
                                  nullptr, &tlm_hidden_last)) return -8;
@@ -662,7 +643,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
         add_input_type_embedding(cfg, w, /*n_tokens=*/1, /*type=*/0, ac_embed.data());
 
         // 5d. Step TTS-LM by one position (positive branch).
-            if (!run_qwen2_stack(nullptr, cfg, w.tlm_layers, /*output_norm=*/w.tlm_output_norm,
+            if (!run_qwen2_stack(cfg, w.tlm_layers, /*output_norm=*/w.tlm_output_norm,
                                  tlm_pos, /*n_new=*/1, ac_embed.data(), &kv_tlm,
                                  nullptr, &tlm_hidden_last)) {
                 VV_LOG_ERROR("TTS-LM speech step failed at frame %d", frame);
@@ -672,7 +653,7 @@ int vibevoice_tts_generate_streaming(VibeVoiceModel*           model,
 
             if (use_cfg) {
                 std::vector<float> ac_embed_neg(ac_embed);
-                if (!run_qwen2_stack(nullptr, cfg, w.tlm_layers,
+                if (!run_qwen2_stack(cfg, w.tlm_layers,
                                      /*output_norm=*/w.tlm_output_norm,
                                      neg_tlm_pos, /*n_new=*/1, ac_embed_neg.data(),
                                      &kv_neg_tlm, nullptr, &neg_tlm_hidden_last)) {

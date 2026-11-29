@@ -18,8 +18,7 @@ namespace vv {
 // One forward pass through a Qwen2 stack over `n_new_tokens` input
 // embeddings [hidden * n_new_tokens] at absolute position `pos_start`; new
 // K/V go into `kvs`. Either output may be null.
-bool run_qwen2_stack(struct ggml_context* ctx_ext,
-                     const VibeVoiceConfig& cfg,
+bool run_qwen2_stack(const VibeVoiceConfig& cfg,
                      const std::vector<Qwen2LayerWeights>& layers,
                      struct ggml_tensor*  output_norm,
                      int                  pos_start,
@@ -35,12 +34,6 @@ std::vector<float> run_speech_connector(const VibeVoiceConfig&  cfg,
                                         const VibeVoiceWeights& w,
                                         const float*            x,
                                         int                     B);
-
-// Decodes per-frame latents [latent] (frame-major) to audio in one pass.
-std::vector<float> decode_latent_sequence(const VibeVoiceConfig&  cfg,
-                                          const VibeVoiceWeights& w,
-                                          const float*            latents,
-                                          int                     n_frames);
 
 // The 1.5B generator (vibevoice_tts_15b.cpp); `p` has the model defaults
 // applied.

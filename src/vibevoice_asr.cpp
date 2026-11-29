@@ -456,7 +456,7 @@ int vibevoice_asr_transcribe(VibeVoiceModel*           model,
 
     // ---- 7. LM prefill ----
     // Two memory optimizations layered together (see docs/long-form-asr.md):
-    //   * Flash-attention path in qwen2_layer_forward (when the active
+    //   * Flash-attention path in qwen2_layer_forward_resident (when the active
     //     backend supports it). FA never materializes the [seq_kv, seq_q,
     //     n_h] scores tensor, so peak activation memory becomes O(seq*hd)
     //     per layer instead of O(seq^2 * n_h) - 6 GB FP32 per layer at

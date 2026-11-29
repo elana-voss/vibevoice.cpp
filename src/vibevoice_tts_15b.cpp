@@ -108,7 +108,6 @@ constexpr int kSpeech15bStartId = 151652;  // <|vision_start|>
 constexpr int kSpeech15bEndId   = 151653;  // <|vision_end|>
 constexpr int kSpeech15bDiffId  = 151654;  // <|vision_pad|>
 constexpr int kSpeech15bEosId   = 151643;  // <|endoftext|>
-constexpr int kSpeech15bCompressRatio = 3200;
 
 // Build the 1.5B prompt as a literal byte-BPE string. The tokenizer's
 // special-token matching rewrites the bracketed markers into single token
@@ -288,7 +287,7 @@ struct Branch {
     int                pos = 0;
 
     bool feed(const VibeVoiceModel& m, const float* embeds, int n) {
-        if (!run_qwen2_stack(nullptr, m.cfg, m.w.lm_layers, m.w.tlm_output_norm, pos, n,
+        if (!run_qwen2_stack(m.cfg, m.w.lm_layers, m.w.tlm_output_norm, pos, n,
                              embeds, &kv, nullptr, &hidden_last)) return false;
         pos += n;
         return true;
@@ -393,9 +392,11 @@ int tts_15b_generate(VibeVoiceModel*            model,
         return -10;
     }
     const int max_seq = N + max_steps + 32;
+    // The negative (CFG) branch's cache only when CFG is on.
+    const bool use_cfg = p.cfg_scale > 1.0f;
     Branch pos, neg;
     if (!pos.kv.init(cfg.n_layers_lm, cfg.head_dim, cfg.n_kv_heads, max_seq) ||
-        !neg.kv.init(cfg.n_layers_lm, cfg.head_dim, cfg.n_kv_heads, max_steps + 32)) {
+        (use_cfg && !neg.kv.init(cfg.n_layers_lm, cfg.head_dim, cfg.n_kv_heads, max_steps + 32))) {
         VV_LOG_ERROR("tts_15b: resident KV init failed");
         return -10;
     }
@@ -407,7 +408,6 @@ int tts_15b_generate(VibeVoiceModel*            model,
     // again at each speech_start the LM picks (Microsoft's generate()).
     std::vector<float> start_embed(hidden);
     embed_row(model->w.lm_tok_embd, kSpeech15bStartId, hidden, start_embed.data());
-    const bool use_cfg = p.cfg_scale > 1.0f;
     auto prefill_neg = [&]() {
         neg.pos = 0;
         neg.kv.past_len = 0;

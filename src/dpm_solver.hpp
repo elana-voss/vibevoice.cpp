@@ -6,10 +6,10 @@
 // DPMSolverMultistepScheduler with algorithm_type="dpmsolver++",
 // solver_order=2, lower_order_final=True).
 //
-// For one frame (batch 1) the head's conditioning part is computed once per
-// frame for all steps, and the step graphs are built once and reused while
-// the model, frame width and timesteps stay the same (dpm_solver_release
-// frees them). A larger batch builds one graph per step. The order-1 /
+// Batch 1 only. The head's conditioning part is computed once per frame
+// for all steps, and the step graphs are built once and reused while the
+// model, frame width and timesteps stay the same (dpm_solver_release frees
+// them). The order-1 /
 // order-2 update rule runs on the CPU between graph executions.
 
 #include "diffusion_head.hpp"
@@ -38,8 +38,9 @@ void dpm_solver_init(const DPMSolverConfig& cfg, DPMSolverState* state);
 // Run the sampler. On entry, `x` holds x_T (initial Gaussian noise);
 // on return, `x` holds x_0 (denoised latent).
 //
-//   x:        [B * frames * latent], updated in place
-//   cond:     [B * frames * hidden], positive condition
+//   x:        [frames * latent], updated in place
+//   cond:     [frames * hidden], positive condition
+//   batch:    must be 1 (else returns 1)
 //   cond_neg: optional negative condition with the same shape (CFG). Pass
 //             empty to disable CFG (cfg_scale ignored).
 //   cfg_scale: > 1.0 sharpens text conditioning. 1.3 is a sane default.

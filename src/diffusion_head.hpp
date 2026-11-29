@@ -59,18 +59,6 @@ bool load_diffusion_head(const ModelLoader&                m,
 // Writes `freq_size` floats into `out`.
 void timestep_sinusoidal(float t, int freq_size, float* out);
 
-// Build the diffusion-head graph.
-//   noisy: [latent, frames, B]
-//   cond:  [hidden, frames, B]
-//   t_sin: [freq_size, B]      (precomputed sinusoidal embedding)
-// Returns: [latent, frames, B]
-struct ggml_tensor* diffusion_head_forward(struct ggml_context*       ctx,
-                                           struct ggml_tensor*        noisy,
-                                           struct ggml_tensor*        cond,
-                                           struct ggml_tensor*        t_sin,
-                                           const DiffusionHeadWeights& w,
-                                           const DiffusionHeadConfig&  cfg);
-
 // The conditioning part depends on cond and t only, so it is
 // computed once per frame for all M steps and F columns (F = frames, or
 // cond and cond_neg side by side) into persistent tensors [hidden, F, M]:

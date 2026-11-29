@@ -61,55 +61,6 @@ void dpm_solver_init(const DPMSolverConfig& cfg, DPMSolverState* state) {
 
 namespace {
 
-// Build a per-step graph: y = head(noisy, cond, t)   with all weights captured
-// from the loader's ctx.
-struct StepResult {
-    std::vector<float> v;
-};
-
-bool run_head_step(const DiffusionHeadWeights& w,
-                   const DiffusionHeadConfig&  cfg,
-                   const std::vector<float>&   noisy,
-                   const std::vector<float>&   cond,
-                   int latent, int frames, int batch, int hidden,
-                   float t_value,
-                   StepResult*                 result) {
-    struct ggml_init_params p {};
-    p.mem_size = ggml_tensor_overhead() * 1024 + ggml_graph_overhead();
-    p.no_alloc = true;
-    struct ggml_context* ctx = ggml_init(p);
-
-    struct ggml_tensor* x  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, latent, frames, batch);
-    struct ggml_tensor* cd = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, hidden, frames, batch);
-    struct ggml_tensor* ts = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, cfg.freq_size, batch);
-    struct ggml_tensor* y  = diffusion_head_forward(ctx, x, cd, ts, w, cfg);
-    struct ggml_cgraph* gf = ggml_new_graph(ctx);
-    ggml_build_forward_expand(gf, y);
-
-    ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
-    if (!in_buf) { ggml_free(ctx); return false; }
-    ggml_backend_tensor_set(x,  noisy.data(), 0, sizeof(float) * noisy.size());
-    ggml_backend_tensor_set(cd, cond.data(),  0, sizeof(float) * cond.size());
-    std::vector<float> ts_v(static_cast<size_t>(cfg.freq_size) * batch);
-    for (int b = 0; b < batch; ++b) {
-        timestep_sinusoidal(t_value, cfg.freq_size,
-                            ts_v.data() + b * cfg.freq_size);
-    }
-    ggml_backend_tensor_set(ts, ts_v.data(), 0, sizeof(float) * ts_v.size());
-
-    if (!vv::compute_graph(gf)) {
-        ggml_backend_buffer_free(in_buf);
-        ggml_free(ctx);
-        return false;
-    }
-    const size_t n = static_cast<size_t>(latent) * frames * batch;
-    result->v.assign(n, 0.0f);
-    ggml_backend_tensor_get(y, result->v.data(), 0, sizeof(float) * n);
-    ggml_backend_buffer_free(in_buf);
-    ggml_free(ctx);
-    return true;
-}
-
 // Persistent tensors (own backend buffer, outside the
 // shared gallocr) for the step inputs, t_emb and the conditioning part.
 struct PreState {
@@ -243,11 +194,11 @@ bool pre_frame(const DiffusionHeadWeights& w, const DiffusionHeadConfig& cfg,
 }
 
 // Step `step` through its lasting graph.
-bool pre_step_graph(const std::vector<float>& noisy, int step, StepResult* result) {
+bool pre_step_graph(const std::vector<float>& noisy, int step, std::vector<float>* v) {
     ggml_backend_tensor_set(g_pre.x, noisy.data(), 0, sizeof(float) * noisy.size());
     if (!vv::compute_graph_allocated(g_graph.gf[step])) return false;
-    result->v.assign(noisy.size(), 0.0f);
-    ggml_backend_tensor_get(g_graph.y[step], result->v.data(), 0, sizeof(float) * noisy.size());
+    v->assign(noisy.size(), 0.0f);
+    ggml_backend_tensor_get(g_graph.y[step], v->data(), 0, sizeof(float) * noisy.size());
     return true;
 }
 
@@ -269,6 +220,10 @@ int dpm_solver_sample(std::vector<float>&         x,
                       const DPMSolverState&       state,
                       const std::vector<float>&   cond_neg,
                       float                       cfg_scale) {
+    if (batch != 1) {
+        VV_LOG_ERROR("dpm_solver_sample: batch %d, only 1 is supported", batch);
+        return 1;
+    }
     const int M       = solver_cfg.num_inference_steps;
     const size_t n_el = static_cast<size_t>(latent) * frames * batch;
 
@@ -285,17 +240,14 @@ int dpm_solver_sample(std::vector<float>&         x,
 
     std::vector<float> prev_x0(n_el, 0.0f);
 
-    // One frame (batch 1): the conditioning part is computed once for all
-    // steps and each step runs a lasting graph, CFG's two halves side by side.
-    const bool head_pre = (batch == 1);
-    if (head_pre) {
-        const int F_pre = use_cfg ? frames * 2 : frames;
-        std::vector<float> c_pre(cond);
-        if (use_cfg) c_pre.insert(c_pre.end(), cond_neg.begin(), cond_neg.end());
-        if (!pre_ensure(w, head_cfg, latent, F_pre, state, M)) return 3;
-        if (!pre_frame(w, head_cfg, c_pre)) return 3;
-        if (!graph_ensure(w, head_cfg, M)) return 3;
-    }
+    // The conditioning part is computed once for all steps and each step
+    // runs a lasting graph, CFG's two halves side by side.
+    const int F_pre = use_cfg ? frames * 2 : frames;
+    std::vector<float> c_pre(cond);
+    if (use_cfg) c_pre.insert(c_pre.end(), cond_neg.begin(), cond_neg.end());
+    if (!pre_ensure(w, head_cfg, latent, F_pre, state, M)) return 3;
+    if (!pre_frame(w, head_cfg, c_pre)) return 3;
+    if (!graph_ensure(w, head_cfg, M)) return 3;
 
     for (int i = 0; i < M; ++i) {
         const int t = state.timesteps[i];
@@ -310,41 +262,18 @@ int dpm_solver_sample(std::vector<float>&         x,
         if (s == -1) { a_s = 1.0f; sg_s = 0.0f; l_s = std::numeric_limits<float>::infinity(); }
         else         { a_s = state.alpha_t[s]; sg_s = state.sigma_t[s]; l_s = state.lambda_t[s]; }
 
-        StepResult r;
-        if (head_pre) {
-            std::vector<float> x2(x);
-            if (use_cfg) x2.insert(x2.end(), x.begin(), x.end());
-            StepResult r2;
-            if (!pre_step_graph(x2, i, &r2)) return 3;
-            if (use_cfg) {
-                // v_cfg = v_neg + cfg_scale * (v_pos - v_neg)
-                r.v.resize(n_el);
-                for (size_t k = 0; k < n_el; ++k) {
-                    r.v[k] = r2.v[n_el + k] + cfg_scale * (r2.v[k] - r2.v[n_el + k]);
-                }
-            } else {
-                r.v = std::move(r2.v);
-            }
-        } else {
-            // v-prediction (positive)
-            if (!run_head_step(w, head_cfg, x, cond, latent, frames, batch, hidden,
-                               static_cast<float>(t), &r)) return 3;
-
-            // CFG: also run with negative cond, then mix:
-            //   v_cfg = v_neg + cfg_scale * (v_pos - v_neg)
-            if (use_cfg) {
-                StepResult r_neg;
-                if (!run_head_step(w, head_cfg, x, cond_neg, latent, frames, batch, hidden,
-                                   static_cast<float>(t), &r_neg)) return 3;
-                for (size_t k = 0; k < r.v.size(); ++k) {
-                    r.v[k] = r_neg.v[k] + cfg_scale * (r.v[k] - r_neg.v[k]);
-                }
-            }
+        std::vector<float> x2(x);
+        if (use_cfg) x2.insert(x2.end(), x.begin(), x.end());
+        std::vector<float> v;
+        if (!pre_step_graph(x2, i, &v)) return 3;
+        if (use_cfg) {
+            // v_cfg = v_neg + cfg_scale * (v_pos - v_neg)
+            for (size_t k = 0; k < n_el; ++k) v[k] = v[n_el + k] + cfg_scale * (v[k] - v[n_el + k]);
         }
 
         // x0 = a_t * x - sigma_t * v
         std::vector<float> x0(n_el);
-        for (size_t k = 0; k < n_el; ++k) x0[k] = a_t * x[k] - sg_t * r.v[k];
+        for (size_t k = 0; k < n_el; ++k) x0[k] = a_t * x[k] - sg_t * v[k];
 
         const bool is_first = (i == 0);
         const bool is_last  = (i == M - 1);

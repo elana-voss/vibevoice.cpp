@@ -14,9 +14,7 @@
 
 #include "ggml.h"
 #include "ggml-backend.h"
-#include "model_loader.hpp"
 
-#include <string>
 #include <vector>
 
 namespace vv {
@@ -53,19 +51,6 @@ struct Qwen2LayerWeights {
     struct ggml_tensor* ffn_down    = nullptr;
 };
 
-// Load layer weights from a gguf using a name prefix (e.g. "" or "blk.0.").
-// Tensor names expected: prefix + "weight.attn_norm", "weight.attn_q",
-// "weight.attn_q_bias", ….
-bool qwen2_load_layer(const ModelLoader& m,
-                      const std::string& prefix,
-                      Qwen2LayerWeights* out);
-
-struct Qwen2LayerOutput {
-    struct ggml_tensor* y       = nullptr;  // [hidden, n_tokens, B]
-    struct ggml_tensor* k_full  = nullptr;  // [head_dim, n_kv_heads, past+n_tokens, B]
-    struct ggml_tensor* v_full  = nullptr;  // same shape
-};
-
 // ResidentKV holds K/V tensors that survive across multiple per-step
 // graphs on the active backend's buffer. The classic pattern (see
 // llama.cpp's llama-kv-cache-unified.cpp): allocate once at engine
@@ -90,30 +75,10 @@ struct ResidentKV {
     ~ResidentKV();
 };
 
-// Build a single Qwen2 layer's compute graph. `x` is [hidden, n_tokens, B];
-// `pos` is an int32 vector of length n_tokens with ABSOLUTE positions; `mask`
-// is the additive attention mask of shape [past+n_tokens, n_tokens, 1, 1].
-//
-// `k_past` / `v_past` may be null (no cache, prefill from position 0) or
-// contain past KV of shape [head_dim, n_kv_heads, past_len, B]. In the
-// cached case the new K/V are concatenated with the past along the sequence
-// dim before attention.
-//
-// Returns the layer output AND the updated full K/V so the caller can use
-// them as next-step `k_past`/`v_past`.
-Qwen2LayerOutput qwen2_layer_forward(struct ggml_context*     ctx,
-                                     struct ggml_tensor*      x,
-                                     struct ggml_tensor*      pos,
-                                     struct ggml_tensor*      mask,
-                                     struct ggml_tensor*      k_past,
-                                     struct ggml_tensor*      v_past,
-                                     const Qwen2LayerWeights& w,
-                                     const Qwen2Hparams&      hp);
-
-// Persistent-KV variant. Instead of taking k_past/v_past as graph inputs
-// the caller has to upload, this references the resident `kv` tensors
-// directly via views and uses ggml_cpy to write the new K/V rows into
-// `kv.k[layer_idx]` / `kv.v[layer_idx]` at offset `kv.past_len`.
+// Build one Qwen2 layer's graph. `x` is [hidden, n_tokens, B]; `pos` is an
+// int32 vector of length n_tokens with ABSOLUTE positions. The layer reads
+// the resident `kv` tensors via views and uses ggml_cpy to write the new
+// K/V rows into `kv.k[layer_idx]` / `kv.v[layer_idx]` at offset `kv.past_len`.
 //
 // The caller is responsible for:
 //   1. Building forward expand on the returned `k_write` / `v_write` cpy

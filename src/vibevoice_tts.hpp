@@ -236,14 +236,9 @@ std::vector<float> decode_latent_sequence(const VibeVoiceConfig&  cfg,
                                           const float*            latents,
                                           int                     n_frames);
 
-// The same decode in slices of at most kMaxDecodeFrames through
-// run_decoder_chunk_streaming (equal to one pass within float rounding), so a
-// whole render's latents fit the card. Returns empty on failure.
+// The most frames one run_decoder_chunk_streaming call is given, so a
+// whole render's latents fit the card.
 constexpr int kMaxDecodeFrames = 18;
-std::vector<float> decode_latents(const VibeVoiceConfig&  cfg,
-                                  const VibeVoiceWeights& w,
-                                  const float*            latents,
-                                  int                     n_frames);
 
 // Streaming decode of ONE chunk of `n_frames` latent frames (same frame-major
 // layout as decode_latent_sequence). Threads `cache` through every decoder
