@@ -3,7 +3,10 @@
 # file and line that breaks a rule. Run by hand:
 #   cmake -DROOT=<repo> -P tests/layers.cmake
 # Scanned: src/, include/, examples/ (tests build their fixtures freely).
+# A -P script inherits no policies: the project's minimum sets them here, so
+# if(IN_LIST) (CMP0057) works under CMake 3.x as under 4.x.
 
+cmake_minimum_required(VERSION 3.18)
 if(NOT ROOT)
     message(FATAL_ERROR "layers.cmake: -DROOT=<repo> not given")
 endif()

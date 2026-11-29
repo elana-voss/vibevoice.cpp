@@ -60,7 +60,7 @@ if(VIBEVOICE_TEST_LARGE)
     set_tests_properties(test_encoder_chunked_parity test_decoder_chunked_parity
                          test_generate_stream_parity test_capi_stream
                          test_15b_smoke test_15b_multispeaker
-                         test_15b_voice_store
+                         test_15b_voice_store test_voice_switch test_capi_cancel
                          PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 set_tests_properties(test_tokenizer test_sconvt_streaming test_load_realtime test_load_15b

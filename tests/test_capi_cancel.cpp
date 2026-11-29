@@ -4,8 +4,8 @@
 // as the 1.5B's solver graphs, must not carry the cancelled render over).
 //
 // Needs VIBEVOICE_TOKENIZER, VIBEVOICE_TTS_MODEL + VIBEVOICE_VOICE (0.5B) and
-// VIBEVOICE_TTS_15B_MODEL + VIBEVOICE_REF_WAV (1.5B). A missing one fails:
-// this test is built only with VIBEVOICE_TEST_LARGE, where they are expected.
+// VIBEVOICE_TTS_15B_MODEL + VIBEVOICE_REF_WAV (1.5B). A missing one skips by
+// name (exit 77, ctest's SKIP_RETURN_CODE).
 
 #include "vibevoice.h"
 #include "vibevoice_capi.h"
@@ -105,9 +105,9 @@ int main() {
     const char* m15    = std::getenv("VIBEVOICE_TTS_15B_MODEL");
     const char* ref    = std::getenv("VIBEVOICE_REF_WAV");
     if (!file_ok(tok) || !file_ok(m05) || !file_ok(voice) || !file_ok(m15) || !file_ok(ref)) {
-        std::fprintf(stderr, "FAIL: set VIBEVOICE_TOKENIZER, VIBEVOICE_TTS_MODEL, VIBEVOICE_VOICE, "
-                             "VIBEVOICE_TTS_15B_MODEL and VIBEVOICE_REF_WAV to existing files\n");
-        return 1;
+        std::fprintf(stderr, "skip: test_capi_cancel needs VIBEVOICE_TOKENIZER, VIBEVOICE_TTS_MODEL, "
+                             "VIBEVOICE_VOICE, VIBEVOICE_TTS_15B_MODEL and VIBEVOICE_REF_WAV\n");
+        return 77;
     }
     const char* tmp = std::getenv("TEMP");
     const std::string out_dir = (tmp && *tmp) ? tmp : ".";

@@ -4,8 +4,8 @@
 // first (a loader kept between calls refused any second file).
 //
 // Needs VIBEVOICE_TTS_MODEL (Realtime-0.5B gguf), VIBEVOICE_VOICE and
-// VIBEVOICE_VOICE_B (two different voice ggufs). A missing one fails: this
-// test is built only with VIBEVOICE_TEST_LARGE, where the files are expected.
+// VIBEVOICE_VOICE_B (two different voice ggufs). A missing one skips by name
+// (exit 77, ctest's SKIP_RETURN_CODE).
 
 #include "vibevoice_tts.hpp"
 #include "test_util.hpp"
@@ -32,9 +32,9 @@ int main() {
     const char* a_env     = std::getenv("VIBEVOICE_VOICE");
     const char* b_env     = std::getenv("VIBEVOICE_VOICE_B");
     if (!file_ok(model_env) || !file_ok(a_env) || !file_ok(b_env)) {
-        std::fprintf(stderr, "FAIL: set VIBEVOICE_TTS_MODEL, VIBEVOICE_VOICE and "
-                             "VIBEVOICE_VOICE_B to existing files\n");
-        return 1;
+        std::fprintf(stderr, "skip: test_voice_switch needs VIBEVOICE_TTS_MODEL, VIBEVOICE_VOICE "
+                             "and VIBEVOICE_VOICE_B\n");
+        return 77;
     }
     if (std::string(a_env) == b_env) {
         std::fprintf(stderr, "FAIL: VIBEVOICE_VOICE and VIBEVOICE_VOICE_B are one file\n");

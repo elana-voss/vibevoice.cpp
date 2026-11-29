@@ -6,10 +6,14 @@
 // for the next chunk; that makes chunked encoding bit-identical (modulo
 // floating-point noise) to a single-shot encode.
 //
-// Our chunked path (`run_encoder_buf` in src/vibevoice_speech_helpers.cpp,
-// which encodes the 1.5B's reference voice) carries the per-conv1d cache
-// between chunks; this test pins max-abs of (single_shot - chunked) under a
-// small tolerance, on the 1.5B model's acoustic encoder.
+// It pins the product's chunked path (src/vibevoice_speech_helpers.cpp) on
+// the 1.5B model's acoustic encoder against this test's own single-shot
+// encode, max-abs of the difference under a small tolerance:
+//   1. run_encoder_chunk_streaming over 4 equal chunks with one cache: the
+//      graph kept in the cache and reused per chunk, rebuilt for the final.
+//   2. run_encoder_buf on the whole buffer, the call that encodes the 1.5B's
+//      reference voice: on CUDA it splits 64000 samples into 2 s chunks
+//      (48000 + 16000) itself; on the CPU (10 s chunks) it encodes in one go.
 //
 // Skips (rc=77) unless VIBEVOICE_TTS_15B_MODEL is set. Gated by
 // VIBEVOICE_TEST_LARGE in CMake.
@@ -18,6 +22,7 @@
 #include "backend.hpp"
 #include "ggml-cpu.h"
 #include "ggml.h"
+#include "vibevoice_speech_helpers.hpp"
 #include "vibevoice_tts.hpp"
 #include "test_util.hpp"
 
@@ -64,6 +69,41 @@ bool encode(const vv::EncoderWeights& w, const vv::AcousticConfig& cfg,
     return true;
 }
 
+// 0 when `got` matches the single-shot `ref` within 1 % relative RMSE; else
+// the failing code, the numbers printed under `name`.
+int compare(const char* name, const std::vector<float>& ref, int ref_Tc,
+            const std::vector<float>& got, int got_Tc) {
+    if (got_Tc != ref_Tc || got.size() != ref.size()) {
+        std::fprintf(stderr, "FAIL %s: %d frames (%zu floats) != single-shot %d (%zu)\n",
+                     name, got_Tc, got.size(), ref_Tc, ref.size());
+        return 5;
+    }
+    double max_abs = 0.0, sum_sq_diff = 0.0, sum_sq_ref = 0.0;
+    for (size_t i = 0; i < ref.size(); ++i) {
+        const double d = static_cast<double>(ref[i]) - got[i];
+        max_abs = std::max(max_abs, std::fabs(d));
+        sum_sq_diff += d * d;
+        sum_sq_ref  += static_cast<double>(ref[i]) * ref[i];
+    }
+    const double rmse = std::sqrt(sum_sq_diff / ref.size());
+    const double rms_ref = std::sqrt(sum_sq_ref / ref.size());
+    std::printf("%s: max_abs=%.4f rmse=%.4f rms_ref=%.4f rmse/rms=%.3f\n",
+                name, max_abs, rmse, rms_ref, rmse / std::max(rms_ref, 1e-12));
+    if (!std::isfinite(sum_sq_diff) || !std::isfinite(sum_sq_ref) || !(rms_ref > 0.0)) {
+        std::fprintf(stderr, "FAIL %s: encoder output is NaN, infinite or all zero\n", name);
+        return 7;
+    }
+    // With the streaming cache, the only difference from single-shot should
+    // be fp16 accumulation noise inside each conv1d. Anything over 1 %
+    // relative RMSE means the cache is missing a layer or saving the wrong
+    // slice.
+    if (rmse / rms_ref > 0.01) {
+        std::fprintf(stderr, "FAIL %s: chunked encoder diverges from single-shot\n", name);
+        return 6;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -104,124 +144,42 @@ int main() {
     // ---- Reference: single-shot encode of the whole buffer ----
     std::vector<float> ref_latents;
     int ref_Tc = 0;
-    std::printf("encoding single-shot (%d samples)…\n", T);
     if (!encode(model.at_enc, model.cfg.acoustic, audio, &ref_latents, &ref_Tc)) {
         std::fprintf(stderr, "FAIL: single-shot encode\n"); return 3;
     }
-    const int latent_dim = static_cast<int>(ref_latents.size() / std::max(ref_Tc, 1));
-    std::printf("single-shot: shape [%d, %d]\n", ref_Tc, latent_dim);
+    std::printf("single-shot: %d frames, %zu floats\n", ref_Tc, ref_latents.size());
 
-    // ---- Chunked: split the same audio into 4 chunks (5 frames each), encode
-    // each through encoder_forward_streaming with a shared StreamingCache,
-    // concat the latents along the time axis. With the streaming cache,
-    // every conv1d's left context for chunk K is the tail of chunk K-1, so
-    // the concatenated output should match the single-shot reference up to
-    // floating-point noise.
+    // ---- 1. The product's chunk step: 4 chunks of 5 frames, one cache ----
     const int chunk_samples = T / kChunks;
-    std::vector<float> chunked_latents;
+    std::vector<float> chunked;
     int chunked_Tc = 0;
     vv::StreamingCache cache;
     cache.is_first_chunk = true;
     for (int off = 0; off < T; off += chunk_samples) {
         const int end = std::min(off + chunk_samples, T);
         cache.is_final_chunk = (end == T);
-        std::vector<float> seg(audio.begin() + off, audio.begin() + end);
-
-        struct ggml_init_params p {};
-        p.mem_size = ggml_tensor_overhead() * 32768
-                   + ggml_graph_overhead_custom(32768, false);
-        p.no_alloc = true;
-        struct ggml_context* ctx = ggml_init(p);
-        if (!ctx) return 4;
-        struct ggml_tensor* x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32,
-                                                    static_cast<int>(seg.size()), 1, 1);
-        struct ggml_tensor* y_raw = vv::encoder_forward_streaming(
-            ctx, x, model.at_enc, model.cfg.acoustic, cache);
-        struct ggml_tensor* y = ggml_cont(ctx, ggml_permute(ctx, y_raw, 1, 0, 2, 3));
-        struct ggml_cgraph* gf = ggml_new_graph_custom(ctx, 32768, false);
-        ggml_build_forward_expand(gf, y);
-        for (auto& kv : cache) {
-            if (kv.second.next_view) ggml_build_forward_expand(gf, kv.second.next_view);
+        const std::vector<float> seg(audio.begin() + off, audio.begin() + end);
+        std::vector<float> seg_lat;
+        int seg_T = 0;
+        if (!vv::detail::run_encoder_chunk_streaming(model.at_enc, model.cfg.acoustic,
+                                                     seg, cache, &seg_lat, &seg_T)) {
+            std::fprintf(stderr, "FAIL: run_encoder_chunk_streaming at sample %d\n", off);
+            return 4;
         }
-
-        ggml_backend_buffer_t in_buf = vv::allocate_ctx_tensors(ctx);
-        if (!in_buf) { ggml_free(ctx); return 4; }
-        ggml_backend_tensor_set(x, seg.data(), 0, sizeof(float) * seg.size());
-        for (auto& kv : cache) {
-            vv::StreamingCacheEntry& e = kv.second;
-            if (!e.prefix || e.T == 0) continue;
-            const size_t need = static_cast<size_t>(e.T) * e.C;
-            if (cache.is_first_chunk || e.data.size() != need) {
-                std::vector<float> zeros(need, 0.0f);
-                ggml_backend_tensor_set(e.prefix, zeros.data(), 0, sizeof(float) * need);
-            } else {
-                ggml_backend_tensor_set(e.prefix, e.data.data(), 0, sizeof(float) * need);
-            }
-        }
-
-        if (!vv::compute_graph(gf)) {
-            ggml_backend_buffer_free(in_buf); ggml_free(ctx); return 4;
-        }
-        const int seg_dim = static_cast<int>(y->ne[0]);
-        const int seg_T   = static_cast<int>(y->ne[1]);
-        const size_t n_seg = static_cast<size_t>(seg_dim) * seg_T;
-        chunked_latents.resize(chunked_latents.size() + n_seg);
-        ggml_backend_tensor_get(y, chunked_latents.data() + chunked_latents.size() - n_seg,
-                                0, sizeof(float) * n_seg);
+        chunked.insert(chunked.end(), seg_lat.begin(), seg_lat.end());
         chunked_Tc += seg_T;
-        for (auto& kv : cache) {
-            vv::StreamingCacheEntry& e = kv.second;
-            if (!e.next_view || e.T == 0) continue;
-            const size_t n = static_cast<size_t>(e.T) * e.C;
-            e.data.assign(n, 0.0f);
-            ggml_backend_tensor_get(e.next_view, e.data.data(), 0, sizeof(float) * n);
-            e.next_view = nullptr;
-            e.prefix    = nullptr;
-        }
-        cache.is_first_chunk = false;
-        ggml_backend_buffer_free(in_buf);
-        ggml_free(ctx);
     }
-    std::printf("chunked    : shape [%d, %d] (%d × 2 s chunks, cache=%zu entries)\n",
-                chunked_Tc, latent_dim, T / chunk_samples, cache.size());
+    if (int rc = compare("run_encoder_chunk_streaming x4", ref_latents, ref_Tc,
+                         chunked, chunked_Tc)) return rc;
 
-    if (chunked_Tc != ref_Tc) {
-        std::fprintf(stderr,
-            "FAIL: chunked frame count %d != single-shot %d "
-            "(boundaries off — chunk_samples must be a multiple of %d)\n",
-            chunked_Tc, ref_Tc, kCompressRatio);
-        return 5;
+    // ---- 2. The product's long-form encode, chunking by itself ----
+    std::vector<float> buf_latents;
+    int buf_Tc = 0;
+    if (!vv::detail::run_encoder_buf(model.at_enc, model.cfg.acoustic, audio,
+                                     &buf_latents, &buf_Tc)) {
+        std::fprintf(stderr, "FAIL: run_encoder_buf\n"); return 4;
     }
-
-    // ---- Compare ----
-    double max_abs = 0.0, sum_sq_diff = 0.0, sum_sq_ref = 0.0;
-    for (size_t i = 0; i < ref_latents.size(); ++i) {
-        const double d = static_cast<double>(ref_latents[i]) - chunked_latents[i];
-        max_abs = std::max(max_abs, std::fabs(d));
-        sum_sq_diff += d * d;
-        sum_sq_ref  += static_cast<double>(ref_latents[i]) * ref_latents[i];
-    }
-    const double rmse = std::sqrt(sum_sq_diff / ref_latents.size());
-    const double rms_ref = std::sqrt(sum_sq_ref / ref_latents.size());
-    std::printf("parity: max_abs=%.4f rmse=%.4f rms_ref=%.4f rmse/rms=%.3f\n",
-                max_abs, rmse, rms_ref, rmse / std::max(rms_ref, 1e-12));
-
-    // With the streaming cache, the only difference from single-shot
-    // should be fp16 accumulation noise inside each conv1d. Tolerate up to
-    // 1 % relative RMSE — anything worse means the cache is missing a
-    // layer or saving the wrong slice.
-    if (!std::isfinite(sum_sq_diff) || !std::isfinite(sum_sq_ref) || !(rms_ref > 0.0)) {
-        std::fprintf(stderr,
-            "FAIL: encoder output is NaN, infinite or all zero (rms_ref=%.4f rmse=%.4f)\n",
-            rms_ref, rmse);
-        return 7;
-    }
-    if (rmse / rms_ref > 0.01) {
-        std::fprintf(stderr,
-            "FAIL: chunked encoder diverges from single-shot. "
-            "max_abs=%.4f rmse=%.4f rms_ref=%.4f rmse/rms=%.3f\n",
-            max_abs, rmse, rms_ref, rmse / std::max(rms_ref, 1e-12));
-        return 6;
-    }
+    if (int rc = compare("run_encoder_buf", ref_latents, ref_Tc, buf_latents, buf_Tc))
+        return 10 + rc;
     return 0;
 }

@@ -171,11 +171,14 @@ cmake --build build -j 4
 VIBEVOICE_TTS_MODEL=models/vibevoice-realtime-0.5B-q8_0.gguf \
 VIBEVOICE_TOKENIZER=models/tokenizer.gguf \
 VIBEVOICE_VOICE=models/voice-en-Emma.gguf \
+VIBEVOICE_VOICE_B=models/voice-en-Carter_man.gguf \
 VIBEVOICE_TTS_15B_MODEL=models/vibevoice-1.5b-q8_0.gguf \
+VIBEVOICE_REF_WAV=voice.wav \
   ctest --test-dir build --output-on-failure
 ```
 
-A test whose model is not set skips.
+`VIBEVOICE_VOICE_B` is a second voice, `VIBEVOICE_REF_WAV` the 1.5B's
+reference voice (a WAV). A test whose files are not set skips, naming them.
 
 ## Licence
 
