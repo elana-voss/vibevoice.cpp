@@ -290,7 +290,10 @@ bool vibevoice_voice_load(const std::string&    path,
                           const VibeVoiceModel& model,
                           VibeVoiceVoice*       out) {
     if (!out) return false;
-    static thread_local ModelLoader v_loader;
+    // One loader per call: a loader takes one file in its life, and the voice
+    // changes between calls. Nothing below keeps a pointer into it; the data
+    // leaves by assign and ggml_backend_tensor_get.
+    ModelLoader v_loader;
     if (!v_loader.load(path)) {
         VV_LOG_ERROR("voice_load: failed to open %s", path.c_str());
         return false;

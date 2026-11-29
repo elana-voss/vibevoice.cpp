@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -23,6 +24,22 @@ ggml_backend_t  g_backend  = nullptr;
 ggml_gallocr_t  g_gallocr  = nullptr;
 std::string     g_name;
 std::once_flag  g_once;
+
+// ggml's own log lines: DEBUG ones (CUDA graph warmup and reset, on every
+// graph) and the CONT lines that continue them are dropped; every other level
+// goes to stderr as ggml's default does. Our VV_LOG lines do not pass here.
+std::atomic<int> g_last_ggml_level{GGML_LOG_LEVEL_NONE};
+
+void ggml_log_filter(enum ggml_log_level level, const char* text, void* /*user*/) {
+    if (level == GGML_LOG_LEVEL_CONT) {
+        if (g_last_ggml_level.load() == GGML_LOG_LEVEL_DEBUG) return;
+    } else {
+        g_last_ggml_level.store(level);
+        if (level == GGML_LOG_LEVEL_DEBUG) return;
+    }
+    std::fputs(text, stderr);
+    std::fflush(stderr);
+}
 
 std::string lower(const std::string& s) {
     std::string r = s;
@@ -63,6 +80,7 @@ ggml_backend_t init_named(const std::string& name_lower) {
 }
 
 void init() {
+    ggml_log_set(ggml_log_filter, nullptr);
     // Load any backend shared libraries (libggml-cuda.so etc.) that ggml
     // ships with. No-op for backends compiled in directly (CPU).
     ggml_backend_load_all();
