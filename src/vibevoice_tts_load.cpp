@@ -1,6 +1,7 @@
-// Loading a VibeVoice GGUF (Realtime-0.5B or 1.5B) and a Realtime voice
-// file (its cached K/V and last hidden states); our files and audio.cpp's
-// alike (ModelLoader translates the latter). Split from vibevoice_tts.cpp,
+// Loading a VibeVoice GGUF, one loader per variant (Realtime-0.5B, 1.5B,
+// ASR-7B) over shared parts, and a Realtime voice file (its cached K/V and
+// last hidden states); our files and audio.cpp's alike (ModelLoader
+// translates the latter). Split from vibevoice_tts.cpp,
 // which runs the generation.
 #include "vibevoice_tts.hpp"
 #include "backend.hpp"
@@ -67,21 +68,12 @@ DiffusionHeadConfig diffusion_head_config(const VibeVoiceConfig& cfg) {
     return d;
 }
 
-bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
-    if (!out->loader.load(path)) return false;
-    auto& m = out->loader;
-    // ggml's element-wise ops don't accept mixed f32/f16; promote all small
-    // tensors up front so RMSNorm scales, biases, gammas, scaling buffers and
-    // tiny embeddings work in fp32 even when the gguf is fp16. Matmul weights
-    // (large 2-D tensors) stay f16.
-    m.promote_small_f16_to_f32();
+namespace {
 
-    out->variant = m.get_str("vibevoice.variant", "realtime-0.5b");
-    const bool is_asr      = (out->variant == "asr-7b");
-    const bool is_realtime = (out->variant == "realtime-0.5b");
-    const bool is_15b      = (out->variant == "1.5b");
-
-    auto& c = out->cfg;
+// The config keys; where our own files lack one, the value Microsoft's
+// config.json has for the model.
+bool read_config(const ModelLoader& m, bool is_15b, VibeVoiceConfig* out) {
+    auto& c = *out;
     c.hidden       = m.get_i32 ("vibevoice.hidden");
     c.n_layers_lm  = m.get_i32 ("vibevoice.n_layers_lm");
     c.n_layers_tlm = m.get_i32 ("vibevoice.n_layers_tlm");
@@ -118,131 +110,175 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
     c.acoustic.kernel_stem = 7;
     c.acoustic.kernel_head = 7;
     c.acoustic.ffn_mult    = 4;
+    return true;
+}
 
-    // ---- LM stacks ----
-    auto& w = out->w;
-    w.lm_tok_embd = m.tensor("lm.tok_embd.weight");
-    if (!w.lm_tok_embd) {
+// Every variant's: the token embedding and the (lower) LM stack.
+bool load_lm(const ModelLoader& m, const VibeVoiceConfig& c, VibeVoiceWeights* w) {
+    w->lm_tok_embd = m.tensor("lm.tok_embd.weight");
+    if (!w->lm_tok_embd) {
         VV_LOG_ERROR("vibevoice_load: missing lm.tok_embd.weight");
         return false;
     }
-    if (!load_qwen2_stack(m, "lm.",  c.n_layers_lm,  &w.lm_layers))  return false;
-    if (is_realtime) {
-        if (!load_qwen2_stack(m, "tlm.", c.n_layers_tlm, &w.tlm_layers)) return false;
-        w.tlm_output_norm = m.tensor("tlm.output_norm.weight");
-        w.tts_input_types = m.tensor("tts.input_types.weight");
-        if (!w.tlm_output_norm || !w.tts_input_types) {
-            VV_LOG_ERROR("vibevoice_load: missing tlm.output_norm or tts.input_types");
-            return false;
-        }
-    }
+    return load_qwen2_stack(m, "lm.", c.n_layers_lm, &w->lm_layers);
+}
 
-    // ---- acoustic connector (always present) ----
-    w.ac_fc1_w = m.tensor("ac.fc1.weight");
-    w.ac_fc1_b = m.tensor("ac.fc1.bias");
-    w.ac_norm  = m.tensor("ac.norm.weight");
-    w.ac_fc2_w = m.tensor("ac.fc2.weight");
-    w.ac_fc2_b = m.tensor("ac.fc2.bias");
-    if (!w.ac_fc1_w || !w.ac_fc2_w) {
+// Every variant's: the acoustic connector.
+bool load_acoustic_connector(const ModelLoader& m, VibeVoiceWeights* w) {
+    w->ac_fc1_w = m.tensor("ac.fc1.weight");
+    w->ac_fc1_b = m.tensor("ac.fc1.bias");
+    w->ac_norm  = m.tensor("ac.norm.weight");
+    w->ac_fc2_w = m.tensor("ac.fc2.weight");
+    w->ac_fc2_b = m.tensor("ac.fc2.bias");
+    if (!w->ac_fc1_w || !w->ac_fc2_w) {
         VV_LOG_ERROR("vibevoice_load: acoustic connector missing");
         return false;
     }
+    return true;
+}
 
-    if (is_realtime) {
-        // ---- Realtime: EOS classifier ----
-        w.eos_fc1_w = m.tensor("eos.fc1.weight");
-        w.eos_fc1_b = m.tensor("eos.fc1.bias");
-        w.eos_fc2_w = m.tensor("eos.fc2.weight");
-        w.eos_fc2_b = m.tensor("eos.fc2.bias");
-        if (!w.eos_fc1_w || !w.eos_fc2_w) {
-            VV_LOG_ERROR("vibevoice_load: eos classifier missing");
-            return false;
-        }
+// Both speech models': the diffusion head and the acoustic decoder.
+bool load_head_and_decoder(const ModelLoader& m, const VibeVoiceConfig& c,
+                           VibeVoiceWeights* w) {
+    return load_diffusion_head(m, "dh.", diffusion_head_config(c), &w->dh) &&
+           load_decoder(m, "at.dec", c.acoustic, &w->at_dec);
+}
+
+// The 1.5B's and ASR's: the acoustic and semantic encoders, the semantic
+// connector and lm_head; the model's acoustic config takes the encoder depths.
+bool load_encoders(const ModelLoader& m, VibeVoiceModel* out) {
+    auto& c = out->cfg;
+    // Encoder depths are forward order (3,3,3,3,3,3,8) — different from
+    // the (reversed) decoder depths the TTS path uses.
+    AcousticConfig enc_cfg = c.acoustic;
+    auto enc_depths = m.get_i32_array("vibevoice.acoustic.encoder_depths");
+    if (!enc_depths.empty()) enc_cfg.depths.assign(enc_depths.begin(), enc_depths.end());
+
+    if (!load_encoder(m, "at.enc", enc_cfg, &out->at_enc)) {
+        VV_LOG_ERROR("vibevoice_load: acoustic encoder load failed");
+        return false;
     }
-
-    if (is_realtime || is_15b) {
-        // ---- both speech models: diffusion head + acoustic decoder ----
-        if (!load_diffusion_head(m, "dh.", diffusion_head_config(c), &w.dh)) return false;
-        if (!load_decoder(m, "at.dec", c.acoustic, &w.at_dec)) return false;
+    // Update the model's acoustic config so callers (e.g. the test) get the
+    // right depths when running encoder_forward.
+    c.acoustic = enc_cfg;
+    // Semantic config (separate ratios/depths possible, but in practice same)
+    out->semantic_vae_dim = m.get_i32("vibevoice.semantic.vae_dim", 128);
+    out->semantic_cfg.channels = 1;
+    out->semantic_cfg.vae_dim  = out->semantic_vae_dim;
+    out->semantic_cfg.eps      = m.get_f32("vibevoice.acoustic.eps", 1e-5f);
+    auto sm_ratios = m.get_i32_array("vibevoice.semantic.encoder_ratios");
+    auto sm_depths = m.get_i32_array("vibevoice.semantic.encoder_depths");
+    if (sm_ratios.empty()) sm_ratios = m.get_i32_array("vibevoice.acoustic.encoder_ratios");
+    if (sm_depths.empty()) sm_depths.assign(c.acoustic.depths.begin(), c.acoustic.depths.end());
+    out->semantic_cfg.ratios.assign(sm_ratios.begin(), sm_ratios.end());
+    out->semantic_cfg.depths.assign(sm_depths.begin(), sm_depths.end());
+    out->semantic_cfg.kernel_stem = 7;
+    out->semantic_cfg.kernel_head = 7;
+    out->semantic_cfg.ffn_mult    = 4;
+    if (!load_encoder(m, "st.enc", out->semantic_cfg, &out->st_enc)) {
+        VV_LOG_ERROR("vibevoice_load: semantic encoder load failed");
+        return false;
     }
-
-    if (is_15b) {
-        // ---- 1.5B: single-stack LM + encoders ----
-        // No EOS classifier (uses LM logits + speech_end token instead).
-        // Single LM stack: stash its final RMSNorm in tlm_output_norm so the
-        // run_qwen2_stack call site can reuse the same hook the realtime path
-        // uses for the upper stack.
-        w.tlm_output_norm = m.tensor("lm.output_norm.weight");
-        if (!w.tlm_output_norm) {
-            VV_LOG_ERROR("vibevoice_load: missing lm.output_norm.weight");
-            return false;
-        }
-        out->lm_head = m.tensor("lm_head.weight");
-        if (!out->lm_head) {
-            VV_LOG_ERROR("vibevoice_load: missing lm_head.weight");
-            return false;
-        }
+    out->sc_fc1_w = m.tensor("sc.fc1.weight");
+    out->sc_fc1_b = m.tensor("sc.fc1.bias");
+    out->sc_norm  = m.tensor("sc.norm.weight");
+    out->sc_fc2_w = m.tensor("sc.fc2.weight");
+    out->sc_fc2_b = m.tensor("sc.fc2.bias");
+    out->lm_head  = m.tensor("lm_head.weight");
+    if (!out->sc_fc1_w || !out->sc_fc2_w || !out->lm_head) {
+        VV_LOG_ERROR("vibevoice_load: semantic connector or lm_head missing");
+        return false;
     }
+    return true;
+}
 
-    if (is_asr || is_15b) {
-        // ---- ASR-specific: encoders + semantic connector + lm_head ----
-        // Encoder depths are forward order (3,3,3,3,3,3,8) — different from
-        // the (reversed) decoder depths the TTS path uses.
-        AcousticConfig enc_cfg = c.acoustic;
-        auto enc_depths = m.get_i32_array("vibevoice.acoustic.encoder_depths");
-        if (!enc_depths.empty()) enc_cfg.depths.assign(enc_depths.begin(), enc_depths.end());
-
-        if (!load_encoder(m, "at.enc", enc_cfg, &out->at_enc)) {
-            VV_LOG_ERROR("vibevoice_load: acoustic encoder load failed");
-            return false;
-        }
-        // Update the model's acoustic config so callers (e.g. the test) get the
-        // right depths when running encoder_forward.
-        c.acoustic = enc_cfg;
-        // Semantic config (separate ratios/depths possible, but in practice same)
-        out->semantic_vae_dim = m.get_i32("vibevoice.semantic.vae_dim", 128);
-        out->semantic_cfg.channels = 1;
-        out->semantic_cfg.vae_dim  = out->semantic_vae_dim;
-        out->semantic_cfg.eps      = m.get_f32("vibevoice.acoustic.eps", 1e-5f);
-        auto sm_ratios = m.get_i32_array("vibevoice.semantic.encoder_ratios");
-        auto sm_depths = m.get_i32_array("vibevoice.semantic.encoder_depths");
-        if (sm_ratios.empty()) sm_ratios = ratios;
-        if (sm_depths.empty()) sm_depths.assign(c.acoustic.depths.begin(), c.acoustic.depths.end());
-        out->semantic_cfg.ratios.assign(sm_ratios.begin(), sm_ratios.end());
-        out->semantic_cfg.depths.assign(sm_depths.begin(), sm_depths.end());
-        out->semantic_cfg.kernel_stem = 7;
-        out->semantic_cfg.kernel_head = 7;
-        out->semantic_cfg.ffn_mult    = 4;
-        if (!load_encoder(m, "st.enc", out->semantic_cfg, &out->st_enc)) {
-            VV_LOG_ERROR("vibevoice_load: semantic encoder load failed");
-            return false;
-        }
-        out->sc_fc1_w = m.tensor("sc.fc1.weight");
-        out->sc_fc1_b = m.tensor("sc.fc1.bias");
-        out->sc_norm  = m.tensor("sc.norm.weight");
-        out->sc_fc2_w = m.tensor("sc.fc2.weight");
-        out->sc_fc2_b = m.tensor("sc.fc2.bias");
-        out->lm_head  = m.tensor("lm_head.weight");
-        if (!out->sc_fc1_w || !out->sc_fc2_w || !out->lm_head) {
-            VV_LOG_ERROR("vibevoice_load: semantic connector or lm_head missing");
-            return false;
-        }
-        // ASR also has full output_norm
-        if (!w.tlm_output_norm) w.tlm_output_norm = m.tensor("lm.output_norm.weight");
+// Realtime-0.5B: two LM stacks, the EOS classifier, head and decoder.
+bool load_realtime(const ModelLoader& m, VibeVoiceModel* out) {
+    const auto& c = out->cfg;
+    auto& w = out->w;
+    if (!load_lm(m, c, &w)) return false;
+    if (!load_qwen2_stack(m, "tlm.", c.n_layers_tlm, &w.tlm_layers)) return false;
+    w.tlm_output_norm = m.tensor("tlm.output_norm.weight");
+    w.tts_input_types = m.tensor("tts.input_types.weight");
+    if (!w.tlm_output_norm || !w.tts_input_types) {
+        VV_LOG_ERROR("vibevoice_load: missing tlm.output_norm or tts.input_types");
+        return false;
     }
+    if (!load_acoustic_connector(m, &w)) return false;
+    w.eos_fc1_w = m.tensor("eos.fc1.weight");
+    w.eos_fc1_b = m.tensor("eos.fc1.bias");
+    w.eos_fc2_w = m.tensor("eos.fc2.weight");
+    w.eos_fc2_b = m.tensor("eos.fc2.bias");
+    if (!w.eos_fc1_w || !w.eos_fc2_w) {
+        VV_LOG_ERROR("vibevoice_load: eos classifier missing");
+        return false;
+    }
+    return load_head_and_decoder(m, c, &w);
+}
 
-    // ---- speech scaling buffers (fp32 or fp16; the loader retyped any BF16) ----
-    // Tensors live on the active backend's buffer; read the first scalar
-    // via ggml_backend_tensor_get (memcpy on CPU, DtoH on GPU).
-    auto load_scalar = [](struct ggml_tensor* t) -> float {
-        float v = 0.0f;
-        // A missing tensor or another type leaves 0, as it always did.
-        if (t) (void)read_tensor_row(t, 0, 1, &v);
-        return v;
-    };
+// 1.5B: one LM stack, head and decoder, lm_head, the encoders. No EOS
+// classifier (the LM's logits pick the speech_end token instead).
+bool load_15b(const ModelLoader& m, VibeVoiceModel* out) {
+    auto& w = out->w;
+    if (!load_lm(m, out->cfg, &w) || !load_acoustic_connector(m, &w) ||
+        !load_head_and_decoder(m, out->cfg, &w)) return false;
+    // The single stack's final RMSNorm sits in tlm_output_norm, the hook
+    // run_qwen2_stack's callers use for the Realtime model's upper stack.
+    w.tlm_output_norm = m.tensor("lm.output_norm.weight");
+    if (!w.tlm_output_norm) {
+        VV_LOG_ERROR("vibevoice_load: missing lm.output_norm.weight");
+        return false;
+    }
+    out->lm_head = m.tensor("lm_head.weight");
+    if (!out->lm_head) {
+        VV_LOG_ERROR("vibevoice_load: missing lm_head.weight");
+        return false;
+    }
+    return load_encoders(m, out);
+}
+
+// ASR-7B: one LM stack, the encoders, the final norm (no head or decoder).
+bool load_asr(const ModelLoader& m, VibeVoiceModel* out) {
+    auto& w = out->w;
+    if (!load_lm(m, out->cfg, &w) || !load_acoustic_connector(m, &w) ||
+        !load_encoders(m, out)) return false;
+    w.tlm_output_norm = m.tensor("lm.output_norm.weight");
+    return true;
+}
+
+// The first scalar of a speech scaling buffer (fp32 or fp16; the loader
+// retyped any BF16), read from the backend (memcpy on CPU, DtoH on GPU).
+float load_scalar(struct ggml_tensor* t) {
+    float v = 0.0f;
+    // A missing tensor or another type leaves 0, as it always did.
+    if (t) (void)read_tensor_row(t, 0, 1, &v);
+    return v;
+}
+
+}  // namespace
+
+bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
+    if (!out->loader.load(path)) return false;
+    auto& m = out->loader;
+    // ggml's element-wise ops don't accept mixed f32/f16; promote all small
+    // tensors up front so RMSNorm scales, biases, gammas, scaling buffers and
+    // tiny embeddings work in fp32 even when the gguf is fp16. Matmul weights
+    // (large 2-D tensors) stay f16.
+    m.promote_small_f16_to_f32();
+
+    out->variant = m.get_str("vibevoice.variant", "realtime-0.5b");
+    if (!read_config(m, out->variant == "1.5b", &out->cfg)) return false;
+    bool ok;
+    if (out->variant == "realtime-0.5b") ok = load_realtime(m, out);
+    else if (out->variant == "1.5b")     ok = load_15b(m, out);
+    else if (out->variant == "asr-7b")   ok = load_asr(m, out);
+    // Any other variant: what every variant has.
+    else ok = load_lm(m, out->cfg, &out->w) && load_acoustic_connector(m, &out->w);
+    if (!ok) return false;
+
+    auto& c = out->cfg;
     c.speech_scaling = load_scalar(m.tensor("speech.scaling"));
     c.speech_bias    = load_scalar(m.tensor("speech.bias"));
-
     VV_LOG_INFO("vibevoice_load: hidden=%d  layers=%d+%d  vocab=%d  scaling=%.4f bias=%.4f",
                 c.hidden, c.n_layers_lm, c.n_layers_tlm, c.vocab_size,
                 static_cast<double>(c.speech_scaling),

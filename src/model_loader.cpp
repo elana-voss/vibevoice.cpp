@@ -59,8 +59,41 @@ bool ModelLoader::load(const std::string& path) {
     if (kind == LayoutKind::Error) return false;
 
     const int64_t n = gguf_get_n_tensors(gguf_);
+    std::vector<bool> from_bf16;
+    index_tensors(kind, &from_bf16);
+
+    // Allocate every tensor in ctx_ on the active backend's buffer. After
+    // this each ggml_tensor's `data` pointer references backend memory
+    // (host pages on CPU; device VRAM on GPU). Reads/writes have to go
+    // through ggml_backend_tensor_{set,get}. Tensor-less ggufs (e.g. the
+    // tokenizer-only file) skip allocation entirely.
+    if (n > 0) {
+        backend_buffer_ = ggml_backend_alloc_ctx_tensors(ctx_, vv::backend());
+        if (!backend_buffer_) {
+            VV_LOG_ERROR("ModelLoader: backend_alloc_ctx_tensors failed");
+            return false;
+        }
+    }
+    if (n == 0) {
+        VV_LOG_INFO("loaded %s: %lld tensors, %lld kv (no tensor data)",
+                    path.c_str(), 0LL, static_cast<long long>(gguf_get_n_kv(gguf_)));
+        return true;
+    }
+    if (!upload_tensors(path, from_bf16)) return false;
+
+    VV_LOG_INFO("loaded %s: %lld tensors, %lld kv (backend=%s)",
+                path.c_str(),
+                static_cast<long long>(n),
+                static_cast<long long>(gguf_get_n_kv(gguf_)),
+                vv::backend_name());
+    return true;
+}
+
+void ModelLoader::index_tensors(LayoutKind kind, std::vector<bool>* from_bf16_out) {
+    const int64_t n = gguf_get_n_tensors(gguf_);
     tensor_names_.reserve(static_cast<size_t>(n));
-    std::vector<bool> from_bf16(static_cast<size_t>(n), false);
+    auto& from_bf16 = *from_bf16_out;
+    from_bf16.assign(static_cast<size_t>(n), false);
     for (int64_t i = 0; i < n; ++i) {
         const char* name = gguf_get_tensor_name(gguf_, i);
         if (!name) continue;
@@ -86,25 +119,10 @@ bool ModelLoader::load(const std::string& path) {
             tensor_names_.push_back(a.first);
         }
     }
+}
 
-    // Allocate every tensor in ctx_ on the active backend's buffer. After
-    // this each ggml_tensor's `data` pointer references backend memory
-    // (host pages on CPU; device VRAM on GPU). Reads/writes have to go
-    // through ggml_backend_tensor_{set,get}. Tensor-less ggufs (e.g. the
-    // tokenizer-only file) skip allocation entirely.
-    if (n > 0) {
-        backend_buffer_ = ggml_backend_alloc_ctx_tensors(ctx_, vv::backend());
-        if (!backend_buffer_) {
-            VV_LOG_ERROR("ModelLoader: backend_alloc_ctx_tensors failed");
-            return false;
-        }
-    }
-    if (n == 0) {
-        VV_LOG_INFO("loaded %s: %lld tensors, %lld kv (no tensor data)",
-                    path.c_str(), 0LL, static_cast<long long>(gguf_get_n_kv(gguf_)));
-        return true;
-    }
-
+bool ModelLoader::upload_tensors(const std::string& path, const std::vector<bool>& from_bf16) {
+    const int64_t n = gguf_get_n_tensors(gguf_);
     // Stream the on-disk tensor bytes into the backend buffer. We open
     // the file ourselves (gguf has the byte offsets but doesn't expose a
     // streaming reader) and read each tensor in turn into a small CPU
@@ -150,12 +168,6 @@ bool ModelLoader::load(const std::string& path) {
         }
     }
     std::fclose(fp);
-
-    VV_LOG_INFO("loaded %s: %lld tensors, %lld kv (backend=%s)",
-                path.c_str(),
-                static_cast<long long>(n),
-                static_cast<long long>(gguf_get_n_kv(gguf_)),
-                vv::backend_name());
     return true;
 }
 

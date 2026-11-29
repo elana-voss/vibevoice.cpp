@@ -76,6 +76,10 @@ public:
 
 private:
     static void retype(struct ggml_tensor* t, enum ggml_type type);
+    // load's steps: the name -> tensor map (BF16 ones retyped and marked),
+    // then each tensor's bytes from the file into the backend buffer.
+    void index_tensors(LayoutKind kind, std::vector<bool>* from_bf16);
+    bool upload_tensors(const std::string& path, const std::vector<bool>& from_bf16);
 
     struct gguf_context*      gguf_           = nullptr;
     bool                      owns_gguf_      = true;
