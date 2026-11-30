@@ -42,6 +42,10 @@ vv_add_test(test_audiocpp_layout)
 # The layer rule (layers.cmake): each library named only in its wrapper.
 add_test(NAME test_layers COMMAND ${CMAKE_COMMAND}
          -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/.. -P ${CMAKE_CURRENT_SOURCE_DIR}/layers.cmake)
+# The same, run by hand from the repo root with a relative ROOT.
+add_test(NAME test_layers_relative COMMAND ${CMAKE_COMMAND}
+         -DROOT=. -P tests/layers.cmake
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
 # A comment naming "the gguf header" is no breach (a regex dot once matched it).
 add_test(NAME test_layers_prose COMMAND ${CMAKE_COMMAND}
          -DROOT=${VV_FIXTURES_DIR}/layers_prose -P ${CMAKE_CURRENT_SOURCE_DIR}/layers.cmake)

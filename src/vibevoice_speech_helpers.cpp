@@ -10,7 +10,6 @@
 #include "ggml.h"
 
 #include <algorithm>
-#include <string>
 #include <vector>
 
 namespace vv::detail {
@@ -107,19 +106,11 @@ bool run_encoder_buf(const EncoderWeights& w, const AcousticConfig& cfg,
                      const std::vector<float>& audio,
                      std::vector<float>* latents,
                      int* T_compressed) {
-    // Chunk size depends on the active backend:
-    //   * CPU:  10 s (240 k samples) — bounded by per-chunk pool memory.
-    //   * CUDA:  2 s ( 48 k samples) — bounded by ggml-cuda's IM2COL kernel,
-    //            which encodes the stem conv's output time as gridDim.y
-    //            (capped at 65535). At 24 kHz, 2.73 s already maxes that
-    //            out, so 2 s gives a small safety margin.
-    // The streaming cache (entry.prefix + entry.next_view) makes
+    // Chunk size is the active backend's (vv::encoder_segment_seconds). The
+    // streaming cache (entry.prefix + entry.next_view) makes
     // chunk-vs-single-shot output bit-exact regardless of chunk size.
     constexpr int kSampleRate = 24000;
-    const ggml_backend_t b = vv::backend();
-    const bool is_cuda = b && std::string(ggml_backend_name(b)).find("CUDA") != std::string::npos;
-    const int kSecondsPerSegment = is_cuda ? 2 : 10;
-    const int kSegmentSamples    = kSecondsPerSegment * kSampleRate;
+    const int kSegmentSamples = vv::encoder_segment_seconds() * kSampleRate;
 
     const int T = static_cast<int>(audio.size());
     if (T <= kSegmentSamples) {

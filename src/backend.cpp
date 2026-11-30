@@ -157,6 +157,16 @@ const char* backend_name() {
     return g_name.c_str();
 }
 
+int encoder_segment_seconds() {
+    //   * CPU:  10 s (240 k samples) — bounded by per-chunk pool memory.
+    //   * CUDA:  2 s ( 48 k samples) — bounded by ggml-cuda's IM2COL kernel,
+    //            which encodes the stem conv's output time as gridDim.y
+    //            (capped at 65535). At 24 kHz, 2.73 s already maxes that
+    //            out, so 2 s gives a small safety margin.
+    const bool is_cuda = std::string(backend_name()).find("CUDA") != std::string::npos;
+    return is_cuda ? 2 : 10;
+}
+
 namespace {
 
 // fail_shared_alloc_after's state (tests only; graphs run on one thread).

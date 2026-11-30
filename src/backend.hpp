@@ -38,6 +38,10 @@ ggml_backend_t backend();
 // Human-readable name of the active backend (e.g. "CUDA", "CPU").
 const char* backend_name();
 
+// Longest audio, in seconds at 24 kHz, an encoder graph takes in one piece
+// on the active backend (2 on CUDA, 10 elsewhere); longer audio is chunked.
+int encoder_segment_seconds();
+
 // Compute a graph on the active backend. Allocates intermediate tensors
 // on the backend's buffer using a lazily-created `ggml_gallocr_t`, then
 // dispatches the compute. Returns true on success.
