@@ -51,6 +51,78 @@ bool ensure_voice_loaded(GlobalEngine& g, const char* voice_path) {
     return true;
 }
 
+// The render both vv_capi_tts_cancellable and vv_capi_tts_wav_buffer run:
+// its samples at 24 kHz, or a vv_status code.
+int render(const char* text, const char* voice_path, const char* const* ref_audio_paths,
+           int n_ref_audio_paths, int n_diffusion_steps, float cfg_scale,
+           int max_speech_frames, uint32_t seed, vv_cancel_cb cancelled, void* user,
+           std::vector<float>* samples) {
+    auto& g = engine();
+    std::lock_guard<std::mutex> lk(g.mu);
+    if (!g.tts)             return VV_ERR_NO_TTS_MODEL;
+    if (!text)              return VV_ERR_INVALID_ARG;
+    // Before the voice: a render cancelled while it waited must not swap it.
+    if (cancelled && cancelled(user)) return VV_ERR_CANCELLED;
+
+    const bool is_15b = (g.tts->variant == "1.5b");
+
+    vv::VibeVoiceTTSParams p;
+    p.cfg_scale          = cfg_scale;          // 0 -> model default
+    p.n_diffusion_steps  = n_diffusion_steps;  // 0 -> model default
+    p.max_speech_frames  = max_speech_frames;  // <= 0: the model's limit
+    p.seed               = seed ? seed : vv::kDefaultSeed;
+    p.verbose            = false;
+    if (cancelled) p.cancelled = [cancelled, user] { return cancelled(user) != 0; };
+
+    if (is_15b) {
+        // 1.5B path: ref_audio_paths is required in each call.
+        if (n_ref_audio_paths > 0 && ref_audio_paths) {
+            for (int i = 0; i < n_ref_audio_paths; ++i) {
+                if (ref_audio_paths[i] && ref_audio_paths[i][0]) {
+                    p.ref_audio_paths.emplace_back(ref_audio_paths[i]);
+                }
+            }
+        }
+        if (p.ref_audio_paths.empty()) {
+            VV_LOG_ERROR("vv_capi_tts: 1.5b model needs at least one "
+                         "ref_audio_paths entry in this call");
+            return VV_ERR_NO_REF_AUDIO;
+        }
+    } else {
+        // realtime-0.5b path: voice_path required (per call or via load).
+        if (voice_path && voice_path[0]) {
+            if (!ensure_voice_loaded(g, voice_path)) return VV_ERR_VOICE_LOAD;
+        }
+        if (!g.voice) {
+            VV_LOG_ERROR("vv_capi_tts: no voice loaded — pass voice_path "
+                         "here or to vv_capi_load");
+            return VV_ERR_NO_VOICE;
+        }
+        p.voice = g.voice.get();
+    }
+
+    int rc = vv::vibevoice_tts_generate(g.tts.get(), text, p, samples);
+    if (rc == VV_ERR_CANCELLED) {
+        VV_LOG_INFO("vv_capi_tts: render cancelled");
+        return rc;
+    }
+    if (rc != 0) {
+        VV_LOG_ERROR("vv_capi_tts: generate rc=%d", rc);
+        return rc;
+    }
+    return 0;
+}
+
+// The 24 kHz mono vv_audio over a render's samples.
+vv_audio as_audio(std::vector<float>& samples) {
+    vv_audio a{};
+    a.samples     = samples.data();
+    a.n_samples   = samples.size();
+    a.sample_rate = 24000;
+    a.channels    = 1;
+    return a;
+}
+
 }  // namespace
 
 extern "C" {
@@ -120,67 +192,36 @@ int vv_capi_tts_cancellable(const char*        text,
                             uint32_t           seed,
                             vv_cancel_cb       cancelled,
                             void*              user) {
-    auto& g = engine();
-    std::lock_guard<std::mutex> lk(g.mu);
-    if (!g.tts)             return VV_ERR_NO_TTS_MODEL;
-    if (!text || !dst_wav_path) return VV_ERR_INVALID_ARG;
-    // Before the voice: a render cancelled while it waited must not swap it.
-    if (cancelled && cancelled(user)) return VV_ERR_CANCELLED;
-
-    const bool is_15b = (g.tts->variant == "1.5b");
-
-    vv::VibeVoiceTTSParams p;
-    p.cfg_scale          = cfg_scale;          // 0 -> model default
-    p.n_diffusion_steps  = n_diffusion_steps;  // 0 -> model default
-    p.max_speech_frames  = max_speech_frames;  // <= 0: the model's limit
-    p.seed               = seed ? seed : vv::kDefaultSeed;
-    p.verbose            = false;
-    if (cancelled) p.cancelled = [cancelled, user] { return cancelled(user) != 0; };
-
-    if (is_15b) {
-        // 1.5B path: ref_audio_paths is required in each call.
-        if (n_ref_audio_paths > 0 && ref_audio_paths) {
-            for (int i = 0; i < n_ref_audio_paths; ++i) {
-                if (ref_audio_paths[i] && ref_audio_paths[i][0]) {
-                    p.ref_audio_paths.emplace_back(ref_audio_paths[i]);
-                }
-            }
-        }
-        if (p.ref_audio_paths.empty()) {
-            VV_LOG_ERROR("vv_capi_tts: 1.5b model needs at least one "
-                         "ref_audio_paths entry in this call");
-            return VV_ERR_NO_REF_AUDIO;
-        }
-    } else {
-        // realtime-0.5b path: voice_path required (per call or via load).
-        if (voice_path && voice_path[0]) {
-            if (!ensure_voice_loaded(g, voice_path)) return VV_ERR_VOICE_LOAD;
-        }
-        if (!g.voice) {
-            VV_LOG_ERROR("vv_capi_tts: no voice loaded — pass voice_path "
-                         "here or to vv_capi_load");
-            return VV_ERR_NO_VOICE;
-        }
-        p.voice = g.voice.get();
-    }
-
+    if (!dst_wav_path) return VV_ERR_INVALID_ARG;
     std::vector<float> samples;
-    int rc = vv::vibevoice_tts_generate(g.tts.get(), text, p, &samples);
-    if (rc == VV_ERR_CANCELLED) {
-        VV_LOG_INFO("vv_capi_tts: render cancelled");
-        return rc;
-    }
-    if (rc != 0) {
-        VV_LOG_ERROR("vv_capi_tts: generate rc=%d", rc);
-        return rc;
-    }
+    const int rc = render(text, voice_path, ref_audio_paths, n_ref_audio_paths, n_diffusion_steps,
+                          cfg_scale, max_speech_frames, seed, cancelled, user, &samples);
+    if (rc != 0) return rc;
+    return vv::save_wav_pcm16(dst_wav_path, as_audio(samples));
+}
 
-    vv_audio audio_out{};
-    audio_out.samples     = samples.data();
-    audio_out.n_samples   = samples.size();
-    audio_out.sample_rate = 24000;
-    audio_out.channels    = 1;
-    return vv::save_wav_pcm16(dst_wav_path, audio_out);
+int vv_capi_tts_wav_buffer(const char*        text,
+                           const char*        voice_path,
+                           const char* const* ref_audio_paths,
+                           int                n_ref_audio_paths,
+                           int                n_diffusion_steps,
+                           float              cfg_scale,
+                           int                max_speech_frames,
+                           uint32_t           seed,
+                           vv_cancel_cb       cancelled,
+                           void*              cancel_user,
+                           vv_wav_cb          on_wav,
+                           void*              wav_user) {
+    if (!on_wav) return VV_ERR_INVALID_ARG;
+    std::vector<float> samples;
+    int rc = render(text, voice_path, ref_audio_paths, n_ref_audio_paths, n_diffusion_steps,
+                    cfg_scale, max_speech_frames, seed, cancelled, cancel_user, &samples);
+    if (rc != 0) return rc;
+    std::vector<unsigned char> wav;
+    rc = vv::encode_wav_pcm16(as_audio(samples), &wav);
+    if (rc != 0) return rc;
+    on_wav(wav.data(), wav.size(), wav_user);
+    return 0;
 }
 
 int vv_capi_tts_stream(const char* text,

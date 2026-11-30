@@ -18,7 +18,11 @@ constexpr int kVibeVoiceSampleRate = 24000;
 // downmixed to mono. Caller owns vv_audio_free(out).
 int load_wav_mono_f32(const std::string& path, vv_audio* out);
 
-// Save a mono float32 vv_audio as a 16-bit PCM WAV.
+// A float32 vv_audio as the bytes of a 16-bit PCM WAV file (each sample
+// clamped to [-1, 1], times 32767, rounded).
+int encode_wav_pcm16(const vv_audio& a, std::vector<unsigned char>* out);
+
+// Writes encode_wav_pcm16's bytes to `path`.
 int save_wav_pcm16(const std::string& path, const vv_audio& a);
 
 // Resample mono float32 from src_rate to dst_rate (libsoxr, high quality, as

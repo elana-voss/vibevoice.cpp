@@ -53,8 +53,8 @@ int load_wav_mono_f32(const std::string& path, vv_audio* out) {
     return VV_OK;
 }
 
-int save_wav_pcm16(const std::string& path, const vv_audio& a) {
-    if (!a.samples || a.n_samples == 0) return VV_ERR_INVALID_ARG;
+int encode_wav_pcm16(const vv_audio& a, std::vector<unsigned char>* out) {
+    if (!out || !a.samples || a.n_samples == 0) return VV_ERR_INVALID_ARG;
 
     drwav_data_format fmt{};
     fmt.container     = drwav_container_riff;
@@ -62,12 +62,6 @@ int save_wav_pcm16(const std::string& path, const vv_audio& a) {
     fmt.channels      = static_cast<drwav_uint32>(a.channels > 0 ? a.channels : 1);
     fmt.sampleRate    = static_cast<drwav_uint32>(a.sample_rate);
     fmt.bitsPerSample = 16;
-
-    drwav wav;
-    if (!drwav_init_file_write(&wav, path.c_str(), &fmt, nullptr)) {
-        VV_LOG_ERROR("save_wav: failed to open %s for write", path.c_str());
-        return VV_ERR_WAV_WRITE;
-    }
 
     const size_t n = a.n_samples * fmt.channels;
     std::vector<int16_t> pcm(n);
@@ -77,8 +71,42 @@ int save_wav_pcm16(const std::string& path, const vv_audio& a) {
         pcm[i] = static_cast<int16_t>(std::lround(s * 32767.0f));
     }
 
-    drwav_write_pcm_frames(&wav, a.n_samples, pcm.data());
-    drwav_uninit(&wav);
+    void*  data = nullptr;
+    size_t size = 0;
+    drwav  wav;
+    if (!drwav_init_memory_write(&wav, &data, &size, &fmt, nullptr)) {
+        VV_LOG_ERROR("encode_wav: out of memory");
+        return VV_ERR_WAV_WRITE;
+    }
+    const drwav_uint64 written = drwav_write_pcm_frames(&wav, a.n_samples, pcm.data());
+    drwav_uninit(&wav);  // writes the final sizes into the header
+    const bool whole = written == a.n_samples && data;
+    if (whole) {
+        const auto* b = static_cast<const unsigned char*>(data);
+        out->assign(b, b + size);
+    }
+    drwav_free(data, nullptr);
+    if (!whole) {
+        VV_LOG_ERROR("encode_wav: out of memory after %llu of %zu frames",
+                     static_cast<unsigned long long>(written), a.n_samples);
+        return VV_ERR_WAV_WRITE;
+    }
+    return VV_OK;
+}
+
+int save_wav_pcm16(const std::string& path, const vv_audio& a) {
+    std::vector<unsigned char> bytes;
+    if (const int rc = encode_wav_pcm16(a, &bytes); rc != VV_OK) return rc;
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) {
+        VV_LOG_ERROR("save_wav: failed to open %s for write", path.c_str());
+        return VV_ERR_WAV_WRITE;
+    }
+    const bool whole = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+    if (std::fclose(f) != 0 || !whole) {
+        VV_LOG_ERROR("save_wav: failed to write %s", path.c_str());
+        return VV_ERR_WAV_WRITE;
+    }
     return VV_OK;
 }
 

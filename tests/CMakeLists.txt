@@ -56,11 +56,13 @@ if(VIBEVOICE_TEST_LARGE)
     vv_add_test(test_15b_multispeaker)
     vv_add_test(test_voice_switch)
     vv_add_test(test_capi_cancel)
+    vv_add_test(test_capi_wav_buffer)
     vv_add_test(test_15b_voice_store)
     set_tests_properties(test_encoder_chunked_parity test_decoder_chunked_parity
                          test_generate_stream_parity test_capi_stream
                          test_15b_smoke test_15b_multispeaker
                          test_15b_voice_store test_voice_switch test_capi_cancel
+                         test_capi_wav_buffer
                          PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 set_tests_properties(test_tokenizer test_sconvt_streaming test_load_realtime test_load_15b

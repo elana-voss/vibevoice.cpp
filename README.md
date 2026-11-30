@@ -159,8 +159,9 @@ option.
 
 From another program, the C API in
 [`include/vibevoice_capi.h`](include/vibevoice_capi.h) does the same:
-`vv_capi_load` once, then `vv_capi_tts` (a WAV file) or `vv_capi_tts_stream`
-(16-bit PCM handed to a callback window by window).
+`vv_capi_load` once, then `vv_capi_tts` (a WAV file), `vv_capi_tts_wav_buffer`
+(the same WAV in memory) or `vv_capi_tts_stream` (16-bit PCM handed to a
+callback window by window).
 
 ## Tests
 

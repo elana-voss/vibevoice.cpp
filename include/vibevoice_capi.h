@@ -10,8 +10,8 @@
 //
 // Why a separate flat ABI instead of the existing vibevoice.h:
 //   * No opaque pointers — purego pinning lifetimes is fiddly.
-//   * No callee-allocated buffers — output via WAV path or caller-owned
-//     char buffer.
+//   * No callee-allocated buffers — output via a WAV path or a callback
+//     that gets the samples or WAV bytes for the length of the call.
 //   * All return codes are int with 0 = success — every purego backend
 //     in LocalAI expects exactly that.
 
@@ -90,6 +90,27 @@ int vv_capi_tts_cancellable(const char*        text,
                             uint32_t           seed,
                             vv_cancel_cb       cancelled,
                             void*              user);
+
+// Gets a render's WAV file in memory: `n_bytes` bytes, valid only during the
+// call (copy them to keep them).
+typedef void (*vv_wav_cb)(const unsigned char* bytes, size_t n_bytes, void* user);
+
+// vv_capi_tts_cancellable without a file: on success `on_wav` is called once
+// with the bytes vv_capi_tts_cancellable writes to `dst_wav_path` for the same
+// arguments. Return codes and the cancel as there; a failed or cancelled
+// render does not call `on_wav`.
+int vv_capi_tts_wav_buffer(const char*        text,
+                           const char*        voice_path,
+                           const char* const* ref_audio_paths,
+                           int                n_ref_audio_paths,
+                           int                n_diffusion_steps,
+                           float              cfg_scale,
+                           int                max_speech_frames,
+                           uint32_t           seed,
+                           vv_cancel_cb       cancelled,
+                           void*              cancel_user,
+                           vv_wav_cb          on_wav,
+                           void*              wav_user);
 
 // Streaming counterpart of vv_capi_tts for the realtime-0.5B model. Each
 // decoded audio window is converted to 24 kHz mono signed-16-bit PCM and handed
