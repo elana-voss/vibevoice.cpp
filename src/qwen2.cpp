@@ -39,6 +39,52 @@ struct ggml_tensor* swiglu_ffn(struct ggml_context*     ctx,
     return ggml_mul_mat(ctx, w.ffn_down, gu);
 }
 
+// Attention of q [hd, n_h, n_tokens, n_batch] over the full K/V
+// [hd, n_kv, full_len, n_batch] (FA when supported, eager otherwise);
+// returns [n_h*hd, n_tokens*n_batch], or [n_h*hd, n_tokens, n_batch]
+// when n_batch > 1.
+struct ggml_tensor* attention(struct ggml_context* ctx,
+                              struct ggml_tensor*  q,
+                              struct ggml_tensor*  k_full,
+                              struct ggml_tensor*  v_full,
+                              struct ggml_tensor*  mask,
+                              const Qwen2Hparams&  hp) {
+    const int     hd       = hp.head_dim;
+    const int     n_h      = hp.n_heads;
+    const int64_t n_tokens = q->ne[2];
+    const int64_t n_batch  = q->ne[3];
+
+    struct ggml_tensor* q_p = ggml_permute(ctx, q,      0, 2, 1, 3);
+    struct ggml_tensor* k_p = ggml_permute(ctx, k_full, 0, 2, 1, 3);
+    struct ggml_tensor* v_p = ggml_permute(ctx, v_full, 0, 2, 1, 3);
+
+    const float scale = 1.0f / std::sqrt(static_cast<float>(hd));
+    struct ggml_tensor* o = nullptr;
+
+    if (hp.use_flash_attn) {
+        struct ggml_tensor* k_fa = (k_p->type == GGML_TYPE_F32)
+                                   ? ggml_cast(ctx, k_p, GGML_TYPE_F16) : k_p;
+        struct ggml_tensor* v_fa = (v_p->type == GGML_TYPE_F32)
+                                   ? ggml_cast(ctx, v_p, GGML_TYPE_F16) : v_p;
+        o = ggml_flash_attn_ext(ctx, q_p, k_fa, v_fa, mask,
+                                scale, /*max_bias=*/0.0f, /*logit_softcap=*/0.0f);
+        ggml_flash_attn_ext_set_prec(o, GGML_PREC_F32);
+        o = ggml_cont_2d(ctx, o, n_h * hd, n_tokens * n_batch);
+    } else {
+        struct ggml_tensor* scores = ggml_mul_mat(ctx, k_p, q_p);
+        ggml_mul_mat_set_prec(scores, GGML_PREC_F32);
+        struct ggml_tensor* attn = ggml_soft_max_ext(ctx, scores, mask, scale, /*max_bias=*/0.0f);
+        struct ggml_tensor* v_t  = maybe_cont(ctx, ggml_transpose(ctx, v_p));
+        o = ggml_mul_mat(ctx, v_t, attn);
+        o = ggml_permute(ctx, o, 0, 2, 1, 3);
+        o = ggml_cont_2d(ctx, o, n_h * hd, n_tokens * n_batch);
+    }
+    if (n_batch > 1) {
+        o = ggml_reshape_3d(ctx, o, n_h * hd, n_tokens, n_batch);
+    }
+    return o;
+}
+
 }  // namespace
 
 // ResidentKV ----------------------------------------------------------------
@@ -160,36 +206,7 @@ Qwen2LayerOutputResident qwen2_layer_forward_resident(
         hd, n_kv_h, full_len, n_batch,
         v_resident->nb[1], v_resident->nb[2], v_resident->nb[3], 0);
 
-    // ---- attention (FA when supported, eager otherwise) ----
-    struct ggml_tensor* q_p = ggml_permute(ctx, q,      0, 2, 1, 3);
-    struct ggml_tensor* k_p = ggml_permute(ctx, k_full, 0, 2, 1, 3);
-    struct ggml_tensor* v_p = ggml_permute(ctx, v_full, 0, 2, 1, 3);
-
-    const float scale = 1.0f / std::sqrt(static_cast<float>(hd));
-    struct ggml_tensor* o = nullptr;
-
-    if (hp.use_flash_attn) {
-        struct ggml_tensor* k_fa = (k_p->type == GGML_TYPE_F32)
-                                   ? ggml_cast(ctx, k_p, GGML_TYPE_F16) : k_p;
-        struct ggml_tensor* v_fa = (v_p->type == GGML_TYPE_F32)
-                                   ? ggml_cast(ctx, v_p, GGML_TYPE_F16) : v_p;
-        o = ggml_flash_attn_ext(ctx, q_p, k_fa, v_fa, mask,
-                                scale, /*max_bias=*/0.0f, /*logit_softcap=*/0.0f);
-        ggml_flash_attn_ext_set_prec(o, GGML_PREC_F32);
-        o = ggml_cont_2d(ctx, o, n_h * hd, n_tokens * n_batch);
-    } else {
-        struct ggml_tensor* scores = ggml_mul_mat(ctx, k_p, q_p);
-        ggml_mul_mat_set_prec(scores, GGML_PREC_F32);
-        struct ggml_tensor* attn = ggml_soft_max_ext(ctx, scores, mask, scale, /*max_bias=*/0.0f);
-        struct ggml_tensor* v_t  = maybe_cont(ctx, ggml_transpose(ctx, v_p));
-        o = ggml_mul_mat(ctx, v_t, attn);
-        o = ggml_permute(ctx, o, 0, 2, 1, 3);
-        o = ggml_cont_2d(ctx, o, n_h * hd, n_tokens * n_batch);
-    }
-    if (n_batch > 1) {
-        o = ggml_reshape_3d(ctx, o, n_h * hd, n_tokens, n_batch);
-    }
-
+    struct ggml_tensor* o = attention(ctx, q, k_full, v_full, mask, hp);
     o = ggml_mul_mat(ctx, w.attn_o, o);
     struct ggml_tensor* h  = ggml_add(ctx, x, o);
     struct ggml_tensor* hn = rms_norm(ctx, h, w.ffn_norm, hp.rms_norm_eps);

@@ -51,6 +51,34 @@ inline struct ggml_tensor* maybe_add_bias_t(struct ggml_context* ctx,
     return ggml_add(ctx, y, b);
 }
 
+// Depthwise conv (stride 1, one batch) as K shifted multiply-adds in F32,
+// no im2col: y[t, c] = sum_j xp[t + j*dilation, c] * w[j, c].
+// xp: [T, C, 1]; kernel: [K, 1, C]; returns [T - (K-1)*dilation, C, 1].
+struct ggml_tensor* depthwise_conv_shifted(struct ggml_context* ctx,
+                                           struct ggml_tensor*  xp,
+                                           struct ggml_tensor*  kernel,
+                                           int                  dilation) {
+    const int K    = static_cast<int>(kernel->ne[0]);
+    const int C_in = static_cast<int>(xp->ne[1]);
+    // The views below step xp by nb[0] and nb[1], so xp must be contiguous
+    // (it is after concat or pad; x itself may be a view).
+    if (!ggml_is_contiguous(xp)) xp = ggml_cont(ctx, xp);
+    struct ggml_tensor* kf = (kernel->type == GGML_TYPE_F32)
+                               ? kernel : ggml_cast(ctx, kernel, GGML_TYPE_F32);
+    struct ggml_tensor* kt = ggml_reshape_2d(ctx, kf, K, C_in);  // [K, C], kf contiguous
+    const int64_t T_out = xp->ne[0] - static_cast<int64_t>(K - 1) * dilation;
+    struct ggml_tensor* y = nullptr;
+    for (int j = 0; j < K; ++j) {
+        struct ggml_tensor* wj = ggml_view_2d(ctx, kt, 1, C_in, kt->nb[1],
+                                              j * kt->nb[0]);
+        struct ggml_tensor* xj = ggml_view_2d(ctx, xp, T_out, C_in, xp->nb[1],
+                                              static_cast<size_t>(j) * dilation * xp->nb[0]);
+        struct ggml_tensor* term = ggml_mul(ctx, xj, wj);
+        y = y ? ggml_add(ctx, y, term) : term;
+    }
+    return ggml_reshape_3d(ctx, y, T_out, C_in, 1);
+}
+
 }  // namespace
 
 struct ggml_tensor* sconv1d_causal(struct ggml_context* ctx,
@@ -148,25 +176,7 @@ struct ggml_tensor* sconv1d_causal_streaming(struct ggml_context* ctx,
     if (groups == 1) {
         y = ggml_conv_1d(ctx, k, xp, stride, /*p0=*/0, /*d0=*/dilation);
     } else if (groups == C_in && stride == 1 && B == 1) {
-        // Depthwise conv as K shifted multiply-adds in F32, no im2col:
-        // y[t, c] = sum_j xp[t + j*dilation, c] * w[j, c]
-        // The views below step xp by nb[0] and nb[1], so xp must be contiguous
-        // (it is after concat or pad; x itself may be a view).
-        if (!ggml_is_contiguous(xp)) xp = ggml_cont(ctx, xp);
-        struct ggml_tensor* kf = (kernel->type == GGML_TYPE_F32)
-                                   ? kernel : ggml_cast(ctx, kernel, GGML_TYPE_F32);
-        struct ggml_tensor* kt = ggml_reshape_2d(ctx, kf, K, C_in);  // [K, C], kf contiguous
-        const int64_t T_out = xp->ne[0] - static_cast<int64_t>(K - 1) * dilation;
-        y = nullptr;
-        for (int j = 0; j < K; ++j) {
-            struct ggml_tensor* wj = ggml_view_2d(ctx, kt, 1, C_in, kt->nb[1],
-                                                  j * kt->nb[0]);
-            struct ggml_tensor* xj = ggml_view_2d(ctx, xp, T_out, C_in, xp->nb[1],
-                                                  static_cast<size_t>(j) * dilation * xp->nb[0]);
-            struct ggml_tensor* term = ggml_mul(ctx, xj, wj);
-            y = y ? ggml_add(ctx, y, term) : term;
-        }
-        y = ggml_reshape_3d(ctx, y, T_out, C_in, 1);
+        y = depthwise_conv_shifted(ctx, xp, kernel, dilation);
     } else if (groups == C_in) {
         y = ggml_conv_1d_dw(ctx, k, xp, stride, /*p0=*/0, /*d0=*/dilation);
     } else {

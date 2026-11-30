@@ -15,6 +15,9 @@
 //
 // Usage:
 //   vibevoice-quantize --src in.gguf --out out.gguf --type q4_k_m
+//
+// Marked for potential removal later: kept for now, nothing else in the
+// project depends on it.
 
 #include "ggml.h"
 #include "gguf.h"
@@ -100,16 +103,21 @@ std::vector<float> to_f32(const ggml_tensor* t) {
     return {};
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
+struct Options {
     std::string src, out, type_str = "q4_k";
+    ggml_type target, attn_target, ffn_target, lm_head_target;
+};
+
+struct Totals { size_t bytes_in = 0, bytes_out = 0, n_quant = 0; };
+
+// Reads the arguments into o. Returns -1 to go on, else the exit code.
+int parse_options(int argc, char** argv, Options& o) {
     std::string attn_type_str, ffn_type_str, lm_head_type_str;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
-        if      (a == "--src"           && i + 1 < argc) src              = argv[++i];
-        else if (a == "--out"           && i + 1 < argc) out              = argv[++i];
-        else if (a == "--type"          && i + 1 < argc) type_str         = argv[++i];
+        if      (a == "--src"           && i + 1 < argc) o.src            = argv[++i];
+        else if (a == "--out"           && i + 1 < argc) o.out            = argv[++i];
+        else if (a == "--type"          && i + 1 < argc) o.type_str       = argv[++i];
         else if (a == "--attn-type"     && i + 1 < argc) attn_type_str    = argv[++i];
         else if (a == "--ffn-type"      && i + 1 < argc) ffn_type_str     = argv[++i];
         else if (a == "--lm-head-type"  && i + 1 < argc) lm_head_type_str = argv[++i];
@@ -131,15 +139,15 @@ int main(int argc, char** argv) {
         }
         else { std::fprintf(stderr, "unknown arg: %s\n", a.c_str()); return 1; }
     }
-    if (src.empty() || out.empty()) {
+    if (o.src.empty() || o.out.empty()) {
         std::fprintf(stderr, "--src and --out are required\n"); return 1;
     }
-    const ggml_type target = parse_type(type_str);
-    if (target == GGML_TYPE_COUNT) {
-        std::fprintf(stderr, "unknown --type: %s\n", type_str.c_str()); return 1;
+    o.target = parse_type(o.type_str);
+    if (o.target == GGML_TYPE_COUNT) {
+        std::fprintf(stderr, "unknown --type: %s\n", o.type_str.c_str()); return 1;
     }
     auto resolve_override = [&](const std::string& s, const char* flag) -> ggml_type {
-        if (s.empty()) return target;
+        if (s.empty()) return o.target;
         const ggml_type t = parse_type(s);
         if (t == GGML_TYPE_COUNT) {
             std::fprintf(stderr, "unknown %s: %s\n", flag, s.c_str());
@@ -147,28 +155,108 @@ int main(int argc, char** argv) {
         }
         return t;
     };
-    const ggml_type attn_target    = resolve_override(attn_type_str,    "--attn-type");
-    const ggml_type ffn_target     = resolve_override(ffn_type_str,     "--ffn-type");
-    const ggml_type lm_head_target = resolve_override(lm_head_type_str, "--lm-head-type");
+    o.attn_target    = resolve_override(attn_type_str,    "--attn-type");
+    o.ffn_target     = resolve_override(ffn_type_str,     "--ffn-type");
+    o.lm_head_target = resolve_override(lm_head_type_str, "--lm-head-type");
 
-    if (ggml_quantize_requires_imatrix(target)) {
+    if (ggml_quantize_requires_imatrix(o.target)) {
         std::fprintf(stderr,
             "type %s requires an importance matrix (imatrix) — not supported here\n",
-            type_str.c_str());
+            o.type_str.c_str());
         return 1;
     }
+    return -1;
+}
+
+// The target type of one tensor: lm_head, attention and FFN weights take
+// their override, the rest the --type.
+ggml_type target_of(const std::string& sname, const Options& o) {
+    if (sname == "lm_head.weight") return o.lm_head_target;
+    // Match attn vs ffn by the per-block tensor naming convention
+    // of the model files (attn_[qkvo] / ffn_[gate|up|down]).
+    const auto blk_attn = std::regex(R"(^(lm|tlm)\.blk\.\d+\.attn_[qkvo]\.weight$)");
+    const auto blk_ffn  = std::regex(R"(^(lm|tlm)\.blk\.\d+\.ffn_(gate|up|down)\.weight$)");
+    if (std::regex_match(sname, blk_attn)) return o.attn_target;
+    if (std::regex_match(sname, blk_ffn))  return o.ffn_target;
+    return o.target;
+}
+
+// Adds the source tensor st to dst_gguf, quantized when it is one of the
+// LM matmul weights and its rows divide into blocks, else copied as is.
+// Its bytes live in a new element of kept. Returns 0, else the exit code.
+int add_tensor(const ggml_tensor* st, const char* name, const Options& o,
+               ggml_context* dst_ctx, gguf_context* dst_gguf,
+               std::vector<std::vector<uint8_t>>& kept, Totals& tot) {
+    const size_t in_size = ggml_nbytes(st);
+    tot.bytes_in += in_size;
+
+    const ggml_type tensor_target = target_of(name, o);
+    const int blk      = ggml_blck_size(tensor_target);
+    const bool wantq   = should_quantize(name);
+    const bool can_quant = (st->ne[0] % blk == 0);
+    const bool do_quant  = wantq && can_quant;
+    if (wantq && !can_quant) {
+        std::fprintf(stderr,
+            "skip %s [ne0=%lld] — row not divisible by block size %d\n",
+            name, static_cast<long long>(st->ne[0]), blk);
+    }
+
+    ggml_type out_type = do_quant ? tensor_target : st->type;
+    // Allocate the destination tensor in dst_ctx (no_alloc=true means
+    // .data is null until we set it manually).
+    ggml_tensor* dt = ggml_new_tensor(dst_ctx, out_type, ggml_n_dims(st), st->ne);
+    ggml_set_name(dt, name);
+
+    const int64_t n_per_row = st->ne[0];
+    const int64_t nrows     = static_cast<int64_t>(ggml_nelements(st)) / n_per_row;
+    const size_t out_size = do_quant
+                            ? ggml_row_size(tensor_target, n_per_row) * nrows
+                            : in_size;
+    kept.emplace_back();
+    kept.back().resize(out_size);
+    dt->data = kept.back().data();
+
+    if (do_quant) {
+        std::vector<float> src_f32 = to_f32(st);
+        if (src_f32.empty()) { return 3; }
+        ggml_quantize_init(tensor_target);
+        const size_t produced = ggml_quantize_chunk(
+            tensor_target, src_f32.data(), kept.back().data(),
+            /*start=*/0, nrows, n_per_row, /*imatrix=*/nullptr);
+        if (produced != out_size) {
+            std::fprintf(stderr,
+                "ggml_quantize_chunk(%s, %s): produced %zu, expected %zu\n",
+                name, ggml_type_name(tensor_target), produced, out_size);
+            return 4;
+        }
+        ++tot.n_quant;
+    } else {
+        std::memcpy(kept.back().data(), st->data, in_size);
+    }
+    tot.bytes_out += out_size;
+
+    gguf_add_tensor(dst_gguf, dt);
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Options o;
+    const int parsed = parse_options(argc, argv, o);
+    if (parsed >= 0) return parsed;
 
     struct ggml_context* src_ctx = nullptr;
     struct gguf_init_params p {};
     p.no_alloc = false;
     p.ctx      = &src_ctx;
-    struct gguf_context* src_gguf = gguf_init_from_file(src.c_str(), p);
+    struct gguf_context* src_gguf = gguf_init_from_file(o.src.c_str(), p);
     if (!src_gguf) {
-        std::fprintf(stderr, "failed to read %s\n", src.c_str()); return 2;
+        std::fprintf(stderr, "failed to read %s\n", o.src.c_str()); return 2;
     }
 
     const int64_t n = gguf_get_n_tensors(src_gguf);
-    std::printf("loaded %s: %lld tensors\n", src.c_str(), static_cast<long long>(n));
+    std::printf("loaded %s: %lld tensors\n", o.src.c_str(), static_cast<long long>(n));
 
     // Build a fresh gguf and a sibling ggml_context that holds tensors with
     // the new (possibly quantized) types pointing at our own buffers. Doing
@@ -194,83 +282,25 @@ int main(int argc, char** argv) {
     }
 
     std::vector<std::vector<uint8_t>> kept;  // owns our quantized / passthrough buffers
-    size_t bytes_in = 0, bytes_out = 0, n_quant = 0;
+    Totals tot;
 
     for (int64_t i = 0; i < n; ++i) {
         const char* name = gguf_get_tensor_name(src_gguf, i);
         if (!name) continue;
         ggml_tensor* st = ggml_get_tensor(src_ctx, name);
         if (!st) continue;
-        const size_t in_size = ggml_nbytes(st);
-        bytes_in += in_size;
-
-        const std::string sname = name;
-        ggml_type tensor_target = target;
-        if (sname == "lm_head.weight") {
-            tensor_target = lm_head_target;
-        } else {
-            // Match attn vs ffn by the per-block tensor naming convention
-            // of the model files (attn_[qkvo] / ffn_[gate|up|down]).
-            const auto blk_attn = std::regex(R"(^(lm|tlm)\.blk\.\d+\.attn_[qkvo]\.weight$)");
-            const auto blk_ffn  = std::regex(R"(^(lm|tlm)\.blk\.\d+\.ffn_(gate|up|down)\.weight$)");
-            if (std::regex_match(sname, blk_attn))      tensor_target = attn_target;
-            else if (std::regex_match(sname, blk_ffn))  tensor_target = ffn_target;
-        }
-        const int blk      = ggml_blck_size(tensor_target);
-        const bool wantq   = should_quantize(name);
-        const bool can_quant = (st->ne[0] % blk == 0);
-        const bool do_quant  = wantq && can_quant;
-        if (wantq && !can_quant) {
-            std::fprintf(stderr,
-                "skip %s [ne0=%lld] — row not divisible by block size %d\n",
-                name, static_cast<long long>(st->ne[0]), blk);
-        }
-
-        ggml_type out_type = do_quant ? tensor_target : st->type;
-        // Allocate the destination tensor in dst_ctx (no_alloc=true means
-        // .data is null until we set it manually).
-        ggml_tensor* dt = ggml_new_tensor(dst_ctx, out_type, ggml_n_dims(st), st->ne);
-        ggml_set_name(dt, name);
-
-        const int64_t n_per_row = st->ne[0];
-        const int64_t nrows     = static_cast<int64_t>(ggml_nelements(st)) / n_per_row;
-        const size_t out_size = do_quant
-                                ? ggml_row_size(tensor_target, n_per_row) * nrows
-                                : in_size;
-        kept.emplace_back();
-        kept.back().resize(out_size);
-        dt->data = kept.back().data();
-
-        if (do_quant) {
-            std::vector<float> src_f32 = to_f32(st);
-            if (src_f32.empty()) { return 3; }
-            ggml_quantize_init(tensor_target);
-            const size_t produced = ggml_quantize_chunk(
-                tensor_target, src_f32.data(), kept.back().data(),
-                /*start=*/0, nrows, n_per_row, /*imatrix=*/nullptr);
-            if (produced != out_size) {
-                std::fprintf(stderr,
-                    "ggml_quantize_chunk(%s, %s): produced %zu, expected %zu\n",
-                    name, ggml_type_name(tensor_target), produced, out_size);
-                return 4;
-            }
-            ++n_quant;
-        } else {
-            std::memcpy(kept.back().data(), st->data, in_size);
-        }
-        bytes_out += out_size;
-
-        gguf_add_tensor(dst_gguf, dt);
+        const int rc = add_tensor(st, name, o, dst_ctx, dst_gguf, kept, tot);
+        if (rc != 0) return rc;
     }
 
-    if (!gguf_write_to_file(dst_gguf, out.c_str(), /*only_meta=*/false)) {
-        std::fprintf(stderr, "failed to write %s\n", out.c_str()); return 5;
+    if (!gguf_write_to_file(dst_gguf, o.out.c_str(), /*only_meta=*/false)) {
+        std::fprintf(stderr, "failed to write %s\n", o.out.c_str()); return 5;
     }
 
-    const double saved_gb = (static_cast<double>(bytes_in) - bytes_out) / (1024.0*1024.0*1024.0);
+    const double saved_gb = (static_cast<double>(tot.bytes_in) - tot.bytes_out) / (1024.0*1024.0*1024.0);
     std::printf("wrote %s: quantized %zu tensors → %s, saved %.2f GB (%.1f%%)\n",
-                out.c_str(), n_quant, type_str.c_str(), saved_gb,
-                100.0 * (1.0 - static_cast<double>(bytes_out) / bytes_in));
+                o.out.c_str(), tot.n_quant, o.type_str.c_str(), saved_gb,
+                100.0 * (1.0 - static_cast<double>(tot.bytes_out) / tot.bytes_in));
 
     ggml_quantize_free();
     gguf_free(dst_gguf);
