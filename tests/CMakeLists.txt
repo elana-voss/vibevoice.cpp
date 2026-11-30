@@ -1,5 +1,6 @@
 # Unit / integration tests. Each test_*.cpp becomes an executable + ctest entry.
-# Large or weight-dependent tests are gated by VIBEVOICE_TEST_LARGE.
+# Large or weight-dependent tests are gated by VIBEVOICE_TEST_LARGE; a model
+# test whose files or Whisper are missing skips by name (exit 77, test_util.hpp).
 
 set(VV_FIXTURES_DIR ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 
@@ -58,6 +59,12 @@ if(VIBEVOICE_TEST_LARGE)
     vv_add_test(test_capi_cancel)
     vv_add_test(test_capi_wav_buffer)
     vv_add_test(test_15b_voice_store)
+    # test_15b_multispeaker hears its render by tools/hear.py (whisper-server
+    # at VIBEVOICE_WHISPER_URL); without Python 3 it skips by name.
+    find_package(Python3 COMPONENTS Interpreter)
+    target_compile_definitions(test_15b_multispeaker PRIVATE
+        VV_PYTHON="${Python3_EXECUTABLE}"
+        VV_HEAR_PY="${CMAKE_CURRENT_SOURCE_DIR}/../tools/hear.py")
     set_tests_properties(test_encoder_chunked_parity test_decoder_chunked_parity
                          test_generate_stream_parity test_capi_stream
                          test_15b_smoke test_15b_multispeaker

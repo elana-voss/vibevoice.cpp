@@ -1,6 +1,8 @@
 // The VibeVoice 1.5B generator: one Qwen2.5-1.5B stack, voice cloning from
 // reference audio (each voice encoded once per loaded model, voice_store.hpp),
-// multi-speaker "Speaker N:" scripts. Split from
+// multi-speaker "Speaker N:" scripts (script_lines_15b, more than one
+// reference voice). Multi-speaker: marked for potential removal later (the
+// owner, 2026-11-30). Split from
 // vibevoice_tts.cpp, which owns the Realtime-0.5B path and calls
 // tts_15b_generate for a 1.5B model: the prompt's prefill there, the
 // token-by-token speech in generate_speech.

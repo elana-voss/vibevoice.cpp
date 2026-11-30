@@ -16,8 +16,8 @@
 // Usage:
 //   vibevoice-quantize --src in.gguf --out out.gguf --type q4_k_m
 //
-// Marked for potential removal later: kept for now, nothing else in the
-// project depends on it.
+// Marked for potential removal later (the owner, 2026-11-30): kept for now,
+// nothing else in the project depends on it.
 
 #include "ggml.h"
 #include "gguf.h"
