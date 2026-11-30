@@ -1,19 +1,20 @@
-// vibevoice_capi.h - flat C ABI for purego / dlopen integration.
+// vibevoice_capi.h - flat C ABI for dlopen / purego callers.
 //
-// This is a *separate* header from vibevoice.h on purpose: it exposes a
-// stateless, file-path-oriented surface that matches what
-// LocalAI's go-purego backends expect (see backend/go/qwen3-tts-cpp/cpp/).
+// This is a *separate* header from vibevoice.h on purpose: a stateless,
+// file-path-oriented surface a caller binds by symbol name (dlsym, Go's
+// purego). Its shape began as a copy of LocalAI's qwen3-tts-cpp backend;
+// the signatures are this library's own (vv_capi_load takes this engine's
+// paths; the cancel and WAV-buffer calls have no counterpart there).
 //
-// Lifetime model: a single global engine, one load_model() per process,
-// many tts() calls. Mirrors qwen3-tts-cpp exactly so a purego
-// dlsym lookup and `purego.RegisterLibFunc` finds these symbols by name.
+// Lifetime: a single global engine. vv_capi_load loads it (again: replaces
+// it), any number of renders follow, vv_capi_unload frees it.
 //
 // Why a separate flat ABI instead of the existing vibevoice.h:
 //   * No opaque pointers — purego pinning lifetimes is fiddly.
 //   * No callee-allocated buffers — output via a WAV path or a callback
 //     that gets the samples or WAV bytes for the length of the call.
-//   * All return codes are int with 0 = success — every purego backend
-//     in LocalAI expects exactly that.
+//   * Each call that can fail returns an int: 0 on success, else a
+//     vv_status code (vibevoice.h).
 
 #ifndef VIBEVOICE_CAPI_H
 #define VIBEVOICE_CAPI_H

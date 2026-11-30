@@ -1,11 +1,12 @@
 // vibevoice_capi.cpp - flat C ABI implementation.
 //
 // Wraps the C++ orchestrators (vv::vibevoice_load, vv::vibevoice_tts_generate)
-// in a single global-state surface that
-// LocalAI's purego backends consume (see vibevoice_capi.h).
+// in a single global-state surface that dlopen / purego callers bind by
+// symbol name (see vibevoice_capi.h).
 // Each fault returns its own vv_status code (vibevoice.h).
 
 #include "vibevoice_capi.h"
+#include "vibevoice.h"
 
 #include "audio_io.hpp"
 #include "common.hpp"
@@ -292,7 +293,7 @@ void vv_capi_unload(void) {
     g.voice_path_loaded.clear();
 }
 
-const char* vv_capi_version(void) { return "vibevoice.cpp 0.1.0 (capi)"; }
+const char* vv_capi_version(void) { return vv_version(); }
 
 int vv_capi_voice_clone(const char* /*src_wav_path*/,
                         const char* /*dst_voice_gguf_path*/,

@@ -258,13 +258,15 @@ bool vibevoice_load(const std::string& path, VibeVoiceModel* out) {
     m.promote_small_f16_to_f32();
 
     out->variant = m.get_str("vibevoice.variant", "realtime-0.5b");
-    if (!read_config(m, out->variant == "1.5b", &out->cfg)) return false;
-    bool ok;
-    if (out->variant == "realtime-0.5b") ok = load_realtime(m, out);
-    else if (out->variant == "1.5b")     ok = load_15b(m, out);
-    // Any other variant: what every variant has.
-    else ok = load_lm(m, out->cfg, &out->w) && load_acoustic_connector(m, &out->w);
-    if (!ok) return false;
+    const bool is_15b = out->variant == "1.5b";
+    if (!is_15b && out->variant != "realtime-0.5b") {
+        // Nothing renders another variant.
+        VV_LOG_ERROR("vibevoice_load: variant '%s' is not supported "
+                     "(realtime-0.5b or 1.5b)", out->variant.c_str());
+        return false;
+    }
+    if (!read_config(m, is_15b, &out->cfg)) return false;
+    if (!(is_15b ? load_15b(m, out) : load_realtime(m, out))) return false;
 
     auto& c = out->cfg;
     c.speech_scaling = load_scalar(m.tensor("speech.scaling"));

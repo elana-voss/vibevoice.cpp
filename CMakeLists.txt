@@ -16,7 +16,6 @@ endif()
 # ---------- options ----------
 option(VIBEVOICE_BUILD_TESTS    "Build vibevoice tests"    OFF)
 option(VIBEVOICE_BUILD_EXAMPLES "Build vibevoice examples" ON)
-option(VIBEVOICE_BUILD_SERVER   "Build vibevoice server"   OFF)
 option(VIBEVOICE_TEST_LARGE     "Run large/E2E tests"      OFF)
 option(VIBEVOICE_SHARED         "Build shared library"     OFF)
 
@@ -84,6 +83,8 @@ if(VIBEVOICE_SHARED)
 else()
     add_library(vibevoice STATIC ${VIBEVOICE_SOURCES})
 endif()
+# The one version string (vv_version, vv_capi_version): project() above.
+target_compile_definitions(vibevoice PRIVATE VV_VERSION="${PROJECT_VERSION}")
 
 target_include_directories(vibevoice
     PUBLIC
