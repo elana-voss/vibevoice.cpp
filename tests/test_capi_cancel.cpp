@@ -99,16 +99,16 @@ int check_model(const char* name, const char* voice, const char* ref_wav,
 }  // namespace
 
 int main() {
-    const char* tok    = std::getenv("VIBEVOICE_TOKENIZER");
-    const char* m05    = std::getenv("VIBEVOICE_TTS_MODEL");
-    const char* voice  = std::getenv("VIBEVOICE_VOICE");
-    const char* m15    = std::getenv("VIBEVOICE_TTS_15B_MODEL");
-    const char* ref    = std::getenv("VIBEVOICE_REF_WAV");
-    if (!file_ok(tok) || !file_ok(m05) || !file_ok(voice) || !file_ok(m15) || !file_ok(ref)) {
-        std::fprintf(stderr, "skip: test_capi_cancel needs VIBEVOICE_TOKENIZER, VIBEVOICE_TTS_MODEL, "
-                             "VIBEVOICE_VOICE, VIBEVOICE_TTS_15B_MODEL and VIBEVOICE_REF_WAV\n");
+    std::vector<const char*> env;
+    if (!need_files("test_capi_cancel",
+                    {"VIBEVOICE_TOKENIZER", "VIBEVOICE_TTS_MODEL", "VIBEVOICE_VOICE",
+                     "VIBEVOICE_TTS_15B_MODEL", "VIBEVOICE_REF_WAV"}, &env))
         return 77;
-    }
+    const char* tok = env[0];
+    const char* m05 = env[1];
+    const char* voice = env[2];
+    const char* m15 = env[3];
+    const char* ref = env[4];
     const char* tmp = std::getenv("TEMP");
     const std::string out_dir = (tmp && *tmp) ? tmp : ".";
 

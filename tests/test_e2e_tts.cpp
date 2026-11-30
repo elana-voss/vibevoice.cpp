@@ -21,14 +21,12 @@
 #include <vector>
 
 int main() {
-    const char* model_env = std::getenv("VIBEVOICE_TTS_MODEL");
-    const char* tok_env   = std::getenv("VIBEVOICE_TOKENIZER");
-    if (!file_ok(model_env) || !file_ok(tok_env)) {
-        std::fprintf(stderr,
-                     "skip: set VIBEVOICE_TTS_MODEL and VIBEVOICE_TOKENIZER to "
-                     "validated gguf paths.\n");
+    std::vector<const char*> env;
+    if (!need_files("test_e2e_tts",
+                    {"VIBEVOICE_TTS_MODEL", "VIBEVOICE_TOKENIZER"}, &env))
         return 77;
-    }
+    const char* model_env = env[0];
+    const char* tok_env = env[1];
 
     vv::VibeVoiceModel model;
     if (!vv::vibevoice_load(model_env, &model)) {

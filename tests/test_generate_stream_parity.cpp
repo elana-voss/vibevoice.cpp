@@ -23,68 +23,40 @@
 #include <string>
 #include <vector>
 
-int main() {
-    const char* model_env = std::getenv("VIBEVOICE_TTS_MODEL");
-    const char* tok_env   = std::getenv("VIBEVOICE_TOKENIZER");
-    const char* voice_env = std::getenv("VIBEVOICE_VOICE");
-    if (!file_ok(model_env) || !file_ok(tok_env) || !file_ok(voice_env)) {
-        std::fprintf(stderr,
-                     "skip: set VIBEVOICE_TTS_MODEL, VIBEVOICE_TOKENIZER and "
-                     "VIBEVOICE_VOICE to valid gguf paths.\n");
-        return 77;
-    }
+namespace {
 
-    vv::VibeVoiceModel model;
-    if (!vv::vibevoice_load(model_env, &model)) {
+// The 0.5B, its tokenizer and the voice: 0, else the failing code.
+int load(const char* model_env, const char* tok_env, const char* voice_env,
+         vv::VibeVoiceModel* model, vv::VibeVoiceVoice* voice) {
+    if (!vv::vibevoice_load(model_env, model)) {
         std::fprintf(stderr, "FAIL: load model\n");
         return 1;
     }
-    if (model.variant != "realtime-0.5b") {
+    if (model->variant != "realtime-0.5b") {
         std::fprintf(stderr, "FAIL: want realtime-0.5b got %s\n",
-                     model.variant.c_str());
+                     model->variant.c_str());
         return 2;
     }
-    if (!model.tokenizer.load_from_file(tok_env)) {
+    if (!model->tokenizer.load_from_file(tok_env)) {
         std::fprintf(stderr, "FAIL: load tokenizer\n");
         return 3;
     }
-    vv::VibeVoiceVoice voice;
-    if (!vv::vibevoice_voice_load(voice_env, model, &voice)) {
+    if (!vv::vibevoice_voice_load(voice_env, *model, voice)) {
         std::fprintf(stderr, "FAIL: load voice\n");
         return 4;
     }
+    return 0;
+}
 
-    // A multi-word sentence — long enough to generate more than one 6-frame
-    // speech window so we can assert the callback fires multiple times.
-    const std::string text =
-        "Hello world, this is a test of the streaming synthesis system.";
-
-    vv::VibeVoiceTTSParams p;
-    p.voice             = &voice;
-    p.max_speech_frames = 60;
-    p.n_diffusion_steps = 10;
-    p.seed              = 12345;   // fixed so batch and streaming are identical
-    p.min_decode_frames = 12;      // the batch path's piece size, for both calls
-    p.verbose           = false;
-
-    // ---- 1. batch reference ----
-    std::vector<float> ref;
-    int rc = vv::vibevoice_tts_generate(&model, text, p, &ref);
-    if (rc != 0) {
-        std::fprintf(stderr, "FAIL: batch generate rc=%d\n", rc);
-        return 5;
-    }
-    if (ref.empty()) {
-        std::fprintf(stderr, "FAIL: batch produced empty audio\n");
-        return 6;
-    }
-
+// Streaming with every chunk kept gives the batch render `ref`: 0, else the failing code.
+int check_stream(vv::VibeVoiceModel* model, const std::string& text,
+                 const vv::VibeVoiceTTSParams& p, const std::vector<float>& ref) {
     // ---- 2. streaming, accumulate every chunk ----
     std::vector<float> got;
     got.reserve(ref.size());
     int chunk_count = 0;
-    rc = vv::vibevoice_tts_generate_streaming(
-        &model, text, p,
+    const int rc = vv::vibevoice_tts_generate_streaming(
+        model, text, p,
         [&](const float* s, int n) {
             ++chunk_count;
             got.insert(got.end(), s, s + n);
@@ -116,12 +88,17 @@ int main() {
                      got.front(), ref.front(), got.back(), ref.back());
         return 10;
     }
+    return 0;
+}
 
+// An on_chunk returning false stops early and cleanly: 0, else the failing code.
+int check_abort(vv::VibeVoiceModel* model, const std::string& text,
+                const vv::VibeVoiceTTSParams& p, const std::vector<float>& ref) {
     // ---- 3. abort after the first chunk ----
     std::vector<float> aborted;
     int abort_calls = 0;
-    rc = vv::vibevoice_tts_generate_streaming(
-        &model, text, p,
+    const int rc = vv::vibevoice_tts_generate_streaming(
+        model, text, p,
         [&](const float* s, int n) {
             ++abort_calls;
             if (abort_calls >= 2) return false;  // stop after the 1st chunk
@@ -144,6 +121,49 @@ int main() {
     }
     std::printf("abort: stopped after %d call(s), kept %zu of %zu samples\n",
                 abort_calls, aborted.size(), ref.size());
-
     return 0;
+}
+
+}  // namespace
+
+int main() {
+    std::vector<const char*> env;
+    if (!need_files("test_generate_stream_parity",
+                    {"VIBEVOICE_TTS_MODEL", "VIBEVOICE_TOKENIZER", "VIBEVOICE_VOICE"}, &env))
+        return 77;
+    const char* model_env = env[0];
+    const char* tok_env = env[1];
+    const char* voice_env = env[2];
+
+    vv::VibeVoiceModel model;
+    vv::VibeVoiceVoice voice;
+    if (int rc = load(model_env, tok_env, voice_env, &model, &voice)) return rc;
+
+    // A multi-word sentence — long enough to generate more than one 6-frame
+    // speech window so we can assert the callback fires multiple times.
+    const std::string text =
+        "Hello world, this is a test of the streaming synthesis system.";
+
+    vv::VibeVoiceTTSParams p;
+    p.voice             = &voice;
+    p.max_speech_frames = 60;
+    p.n_diffusion_steps = 10;
+    p.seed              = 12345;   // fixed so batch and streaming are identical
+    p.min_decode_frames = 12;      // the batch path's piece size, for both calls
+    p.verbose           = false;
+
+    // ---- 1. batch reference ----
+    std::vector<float> ref;
+    int rc = vv::vibevoice_tts_generate(&model, text, p, &ref);
+    if (rc != 0) {
+        std::fprintf(stderr, "FAIL: batch generate rc=%d\n", rc);
+        return 5;
+    }
+    if (ref.empty()) {
+        std::fprintf(stderr, "FAIL: batch produced empty audio\n");
+        return 6;
+    }
+
+    if (int r = check_stream(&model, text, p, ref)) return r;
+    return check_abort(&model, text, p, ref);
 }

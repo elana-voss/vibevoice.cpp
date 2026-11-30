@@ -2,10 +2,12 @@
 // loads cleanly and contains every
 // tensor our orchestrator will need.
 //
-// Skips (return 77) if the gguf is missing.
+// Reads the gguf from VIBEVOICE_TTS_MODEL; skips (return 77) by name when it
+// is unset or names no file.
 
 #include "model_loader.hpp"
 #include "ggml.h"
+#include "test_util.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -38,16 +40,9 @@ void expect_lm(std::vector<Expect>* out, const std::string& prefix, int n_layers
 }  // namespace
 
 int main() {
-    const char* path = std::getenv("VIBEVOICE_TTS_MODEL");
-    std::string p   = path ? path : "models/vibevoice-realtime-0.5B.gguf";
-
-    FILE* f = std::fopen(p.c_str(), "rb");
-    if (!f) {
-        std::fprintf(stderr, "skip: missing %s (models: huggingface.co/mudler/vibevoice.cpp-models)\n",
-                     p.c_str());
-        return 77;
-    }
-    std::fclose(f);
+    std::vector<const char*> env;
+    if (!need_files("test_load_realtime", {"VIBEVOICE_TTS_MODEL"}, &env)) return 77;
+    const char* p = env[0];
 
     vv::ModelLoader m;
     if (!m.load(p)) {
@@ -63,7 +58,7 @@ int main() {
     const int hd     = m.get_i32("vibevoice.head_dim", -1);
     const int latent = m.get_i32("vibevoice.diffusion.latent", -1);
 
-    std::printf("loaded %s\n", p.c_str());
+    std::printf("loaded %s\n", p);
     std::printf("  variant=%s  hidden=%d  heads=%d/%d  hd=%d\n",
                 m.get_str("vibevoice.variant").c_str(),
                 hidden, n_h, n_kv_h, hd);

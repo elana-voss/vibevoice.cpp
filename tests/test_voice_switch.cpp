@@ -28,14 +28,13 @@ bool same_voice(const vv::VibeVoiceVoice& a, const vv::VibeVoiceVoice& b) {
 }  // namespace
 
 int main() {
-    const char* model_env = std::getenv("VIBEVOICE_TTS_MODEL");
-    const char* a_env     = std::getenv("VIBEVOICE_VOICE");
-    const char* b_env     = std::getenv("VIBEVOICE_VOICE_B");
-    if (!file_ok(model_env) || !file_ok(a_env) || !file_ok(b_env)) {
-        std::fprintf(stderr, "skip: test_voice_switch needs VIBEVOICE_TTS_MODEL, VIBEVOICE_VOICE "
-                             "and VIBEVOICE_VOICE_B\n");
+    std::vector<const char*> env;
+    if (!need_files("test_voice_switch",
+                    {"VIBEVOICE_TTS_MODEL", "VIBEVOICE_VOICE", "VIBEVOICE_VOICE_B"}, &env))
         return 77;
-    }
+    const char* model_env = env[0];
+    const char* a_env = env[1];
+    const char* b_env = env[2];
     if (std::string(a_env) == b_env) {
         std::fprintf(stderr, "FAIL: VIBEVOICE_VOICE and VIBEVOICE_VOICE_B are one file\n");
         return 1;

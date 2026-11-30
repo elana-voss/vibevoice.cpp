@@ -9,19 +9,15 @@
 #include "model_loader.hpp"
 #include "vibevoice_tts.hpp"
 #include "ggml.h"
+#include "test_util.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 
 int main() {
-    const char* path = std::getenv("VIBEVOICE_TTS_15B_MODEL");
-    FILE* f = path && *path ? std::fopen(path, "rb") : nullptr;
-    if (!f) {
-        std::fprintf(stderr, "skip: set VIBEVOICE_TTS_15B_MODEL to audio.cpp's "
-                             "vibevoice-1.5b-q8_0.gguf.\n");
-        return 77;
-    }
-    std::fclose(f);
+    std::vector<const char*> env;
+    if (!need_files("test_load_audiocpp", {"VIBEVOICE_TTS_15B_MODEL"}, &env)) return 77;
+    const char* path = env[0];
 
     vv::VibeVoiceModel mm;
     if (!vv::vibevoice_load(path, &mm)) {

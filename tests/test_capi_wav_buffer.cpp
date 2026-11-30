@@ -40,14 +40,13 @@ int always(void*) { return 1; }
 }  // namespace
 
 int main() {
-    const char* tok = std::getenv("VIBEVOICE_TOKENIZER");
-    const char* m15 = std::getenv("VIBEVOICE_TTS_15B_MODEL");
-    const char* ref = std::getenv("VIBEVOICE_REF_WAV");
-    if (!file_ok(tok) || !file_ok(m15) || !file_ok(ref)) {
-        std::fprintf(stderr, "skip: test_capi_wav_buffer needs VIBEVOICE_TOKENIZER, "
-                             "VIBEVOICE_TTS_15B_MODEL and VIBEVOICE_REF_WAV\n");
+    std::vector<const char*> env;
+    if (!need_files("test_capi_wav_buffer",
+                    {"VIBEVOICE_TOKENIZER", "VIBEVOICE_TTS_15B_MODEL", "VIBEVOICE_REF_WAV"}, &env))
         return 77;
-    }
+    const char* tok = env[0];
+    const char* m15 = env[1];
+    const char* ref = env[2];
     const char* tmp = std::getenv("TEMP");
     const std::string file = std::string((tmp && *tmp) ? tmp : ".") + "/wav_buffer_15b.wav";
     if (vv_capi_load(m15, tok, nullptr, 0) != 0) {

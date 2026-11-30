@@ -39,14 +39,13 @@ int render(vv::VibeVoiceModel* model, const std::string& wav, std::vector<float>
 }  // namespace
 
 int main() {
-    const char* model_path = std::getenv("VIBEVOICE_TTS_15B_MODEL");
-    const char* tok_path   = std::getenv("VIBEVOICE_TOKENIZER");
-    const char* ref_wav    = std::getenv("VIBEVOICE_REF_WAV");
-    if (!file_ok(model_path) || !file_ok(tok_path) || !file_ok(ref_wav)) {
-        std::fprintf(stderr, "skip: test_15b_voice_store needs VIBEVOICE_TTS_15B_MODEL, "
-                             "VIBEVOICE_TOKENIZER and VIBEVOICE_REF_WAV\n");
+    std::vector<const char*> env;
+    if (!need_files("test_15b_voice_store",
+                    {"VIBEVOICE_TTS_15B_MODEL", "VIBEVOICE_TOKENIZER", "VIBEVOICE_REF_WAV"}, &env))
         return 77;
-    }
+    const char* model_path = env[0];
+    const char* tok_path = env[1];
+    const char* ref_wav = env[2];
     std::vector<float> voice_a;
     if (vv::load_wav_24k_mono(ref_wav, &voice_a) != 0 || voice_a.empty()) {
         std::fprintf(stderr, "FAIL: read %s\n", ref_wav);

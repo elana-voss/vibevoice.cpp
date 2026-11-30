@@ -13,6 +13,14 @@ struct ggml_tensor;
 
 namespace vv::detail {
 
+// The whole buffer in one encoder graph on the active backend (run_encoder_buf
+// calls it for a buffer of one segment or less; the chunked paths' tests
+// compare against it). Outputs as run_encoder_buf's.
+bool run_encoder_single_shot(const EncoderWeights& w, const AcousticConfig& cfg,
+                             const std::vector<float>& audio,
+                             std::vector<float>* latents,
+                             int* T_compressed);
+
 // Long-form encoder forward, chunked with a streaming cache. Returns false on failure; on success `*latents` holds
 // `vae_dim * (*T_compressed)` floats and `*T_compressed` is the number of
 // compressed frames (= ceil(samples / 3200)).

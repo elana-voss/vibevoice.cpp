@@ -23,18 +23,13 @@
 #include <vector>
 
 int main() {
-    const char* model_path = std::getenv("VIBEVOICE_TTS_15B_MODEL");
-    const char* tok_path   = std::getenv("VIBEVOICE_TOKENIZER");
-    const char* ref_wav    = std::getenv("VIBEVOICE_REF_WAV");
-    if (!file_ok(model_path) || !file_ok(tok_path) || !file_ok(ref_wav)) {
-        std::fprintf(stderr,
-            "skip: 1.5b smoke test needs VIBEVOICE_TTS_15B_MODEL + "
-            "VIBEVOICE_TOKENIZER + VIBEVOICE_REF_WAV (got model=%s tok=%s wav=%s)\n",
-            model_path ? model_path : "(null)",
-            tok_path   ? tok_path   : "(null)",
-            ref_wav    ? ref_wav    : "(null)");
+    std::vector<const char*> env;
+    if (!need_files("test_15b_smoke",
+                    {"VIBEVOICE_TTS_15B_MODEL", "VIBEVOICE_TOKENIZER", "VIBEVOICE_REF_WAV"}, &env))
         return 77;
-    }
+    const char* model_path = env[0];
+    const char* tok_path = env[1];
+    const char* ref_wav = env[2];
 
     vv::VibeVoiceModel model;
     if (!vv::vibevoice_load(model_path, &model)) {

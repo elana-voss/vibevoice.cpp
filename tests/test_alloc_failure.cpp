@@ -48,18 +48,18 @@ int sweep(const char* name, vv::VibeVoiceModel* model, const vv::VibeVoiceTTSPar
 }  // namespace
 
 int main() {
-    const char* tok = std::getenv("VIBEVOICE_TOKENIZER");
-    const char* m05 = std::getenv("VIBEVOICE_TTS_MODEL");
-    const char* voice = std::getenv("VIBEVOICE_VOICE");
-    const char* m15 = std::getenv("VIBEVOICE_TTS_15B_MODEL");
-    const char* ref = std::getenv("VIBEVOICE_REF_WAV");
+    std::vector<const char*> env;
     int fails = 0, parts = 0;
 
     vv::VibeVoiceTTSParams p;
     p.max_speech_frames = 4;
     p.n_diffusion_steps = 2;
 
-    if (file_ok(m05) && file_ok(tok) && file_ok(voice)) {
+    if (need_files("test_alloc_failure 0.5B",
+                   {"VIBEVOICE_TTS_MODEL", "VIBEVOICE_TOKENIZER", "VIBEVOICE_VOICE"}, &env)) {
+        const char* m05 = env[0];
+        const char* tok = env[1];
+        const char* voice = env[2];
         vv::VibeVoiceModel model;
         vv::VibeVoiceVoice v;
         if (!vv::vibevoice_load(m05, &model) || !model.tokenizer.load_from_file(tok) ||
@@ -75,11 +75,13 @@ int main() {
             else std::printf("0.5B: %d places failing %d in a row end in an error\n", n, count);
         }
         ++parts;
-    } else {
-        std::fprintf(stderr, "skip 0.5B: set VIBEVOICE_TTS_MODEL, VIBEVOICE_TOKENIZER, VIBEVOICE_VOICE\n");
     }
 
-    if (file_ok(m15) && file_ok(tok) && file_ok(ref)) {
+    if (need_files("test_alloc_failure 1.5B",
+                   {"VIBEVOICE_TTS_15B_MODEL", "VIBEVOICE_TOKENIZER", "VIBEVOICE_REF_WAV"}, &env)) {
+        const char* m15 = env[0];
+        const char* tok = env[1];
+        const char* ref = env[2];
         vv::VibeVoiceModel model;
         if (!vv::vibevoice_load(m15, &model) || !model.tokenizer.load_from_file(tok)) {
             std::fprintf(stderr, "FAIL 1.5B: load\n");
@@ -93,8 +95,6 @@ int main() {
             else std::printf("1.5B: %d places failing %d in a row end in an error\n", n, count);
         }
         ++parts;
-    } else {
-        std::fprintf(stderr, "skip 1.5B: set VIBEVOICE_TTS_15B_MODEL, VIBEVOICE_TOKENIZER, VIBEVOICE_REF_WAV\n");
     }
 
     if (parts == 0) return 77;

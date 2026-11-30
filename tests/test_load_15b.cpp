@@ -14,46 +14,40 @@
 #include <string>
 #include <vector>
 
-int main() {
-    const char* path = std::getenv("VIBEVOICE_TTS_15B_MODEL");
-    if (!file_ok(path)) {
-        std::fprintf(stderr,
-            "skip: set VIBEVOICE_TTS_15B_MODEL to a 1.5B gguf "
-            "(huggingface.co/mudler/vibevoice.cpp-models).\n");
-        return 77;
-    }
+namespace {
 
-    vv::ModelLoader m;
-    if (!m.load(path)) {
-        std::fprintf(stderr, "FAIL: load %s\n", path);
-        return 1;
-    }
-
+// The gguf's settings those of the 1.5B config.json: 0, else the failing code.
+int check_settings(const vv::ModelLoader& m, int* n_lm, int* head_layers) {
     const std::string variant = m.get_str("vibevoice.variant");
-    const int n_lm  = m.get_i32("vibevoice.n_layers_lm",  -1);
+    *n_lm  = m.get_i32("vibevoice.n_layers_lm",  -1);
     const int n_tlm = m.get_i32("vibevoice.n_layers_tlm", -1);
     const int hidden = m.get_i32("vibevoice.hidden", -1);
     const int n_h    = m.get_i32("vibevoice.n_heads", -1);
     const int n_kv_h = m.get_i32("vibevoice.n_kv_heads", -1);
     const int hd     = m.get_i32("vibevoice.head_dim", -1);
     const int latent = m.get_i32("vibevoice.diffusion.latent", -1);
-    const int head_layers = m.get_i32("vibevoice.diffusion.head_layers", -1);
+    *head_layers = m.get_i32("vibevoice.diffusion.head_layers", -1);
 
     std::printf("variant=%s hidden=%d heads=%d/%d hd=%d lm=%d+%d latent=%d head_layers=%d\n",
-                variant.c_str(), hidden, n_h, n_kv_h, hd, n_lm, n_tlm, latent, head_layers);
+                variant.c_str(), hidden, n_h, n_kv_h, hd, *n_lm, n_tlm, latent, *head_layers);
 
     if (variant != "1.5b") {
         std::fprintf(stderr, "FAIL: variant=%s, want 1.5b\n", variant.c_str());
         return 2;
     }
-    if (hidden != 1536 || n_lm != 28 || n_tlm != 0 ||
-        n_h != 12 || n_kv_h != 2 || hd != 128 || latent != 64 || head_layers != 4) {
+    if (hidden != 1536 || *n_lm != 28 || n_tlm != 0 ||
+        n_h != 12 || n_kv_h != 2 || hd != 128 || latent != 64 || *head_layers != 4) {
         std::fprintf(stderr,
             "FAIL: 1.5b dims wrong; expected hidden=1536 lm=28+0 heads=12/2 hd=128 "
             "latent=64 head_layers=4\n");
         return 3;
     }
+    return 0;
+}
 
+// The tensors a 1.5B gguf holds: the LM's n_lm layers, the diffusion head's
+// head_layers, the decoder's stages and both encoders' stem and head.
+std::vector<std::string> required_tensors(int n_lm, int head_layers) {
     std::vector<std::string> required = {
         // LM stack (single-LM, 28 layers; no tlm.*)
         "lm.tok_embd.weight",
@@ -117,7 +111,12 @@ int main() {
                           "st.enc.head.weight", "st.enc.head.bias"}) {
         required.push_back(s);
     }
+    return required;
+}
 
+// Every required tensor there, no realtime-only one: 0, else the failing code.
+int check_tensors(const vv::ModelLoader& m, int n_lm, int head_layers) {
+    const std::vector<std::string> required = required_tensors(n_lm, head_layers);
     // Tensors that MUST NOT be present in 1.5B (they're realtime-only).
     const std::vector<std::string> forbidden = {
         "tlm.tok_embd.weight",
@@ -146,7 +145,11 @@ int main() {
 
     if (missing > 0)    return 4;
     if (unexpected > 0) return 5;
+    return 0;
+}
 
+// The orchestrator's load takes the 1.5b branch: 0, else the failing code.
+int check_orchestrator(const char* path) {
     // Also verify the higher-level orchestrator load path branches to the
     // 1.5b variant correctly: encoders, connectors, lm_head, diffusion head
     // and decoder all populated; no realtime-only weights touched.
@@ -184,4 +187,22 @@ int main() {
                 "encoders+connectors+dh+decoder all live\n",
                 mm.variant.c_str(), mm.cfg.n_layers_lm, mm.cfg.head_dim);
     return 0;
+}
+
+}  // namespace
+
+int main() {
+    std::vector<const char*> env;
+    if (!need_files("test_load_15b", {"VIBEVOICE_TTS_15B_MODEL"}, &env)) return 77;
+    const char* path = env[0];
+
+    vv::ModelLoader m;
+    if (!m.load(path)) {
+        std::fprintf(stderr, "FAIL: load %s\n", path);
+        return 1;
+    }
+    int n_lm = 0, head_layers = 0;
+    if (int rc = check_settings(m, &n_lm, &head_layers)) return rc;
+    if (int rc = check_tensors(m, n_lm, head_layers)) return rc;
+    return check_orchestrator(path);
 }

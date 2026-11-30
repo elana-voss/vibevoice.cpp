@@ -50,15 +50,13 @@ int append_cb(const int16_t* samples, int n_samples, void* user) {
 }  // namespace
 
 int main() {
-    const char* tts   = std::getenv("VIBEVOICE_TTS_MODEL");
-    const char* tok   = std::getenv("VIBEVOICE_TOKENIZER");
-    const char* voice = std::getenv("VIBEVOICE_VOICE");
-    if (!file_ok(tts) || !file_ok(tok) || !file_ok(voice)) {
-        std::fprintf(stderr,
-            "skip: capi stream test needs VIBEVOICE_{TTS_MODEL,TOKENIZER,"
-            "VOICE} all set.\n");
+    std::vector<const char*> env;
+    if (!need_files("test_capi_stream",
+                    {"VIBEVOICE_TTS_MODEL", "VIBEVOICE_TOKENIZER", "VIBEVOICE_VOICE"}, &env))
         return 77;
-    }
+    const char* tts = env[0];
+    const char* tok = env[1];
+    const char* voice = env[2];
 
     std::printf("[capi-stream] %s\n", vv_capi_version());
 

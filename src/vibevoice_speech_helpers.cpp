@@ -19,6 +19,8 @@ namespace {
 
 constexpr int kSpeechCompressRatio = 3200;  // samples per latent frame
 
+}  // namespace
+
 // Run an encoder graph on a [T, 1, 1] audio buffer.
 //
 // The encoder produces a tensor with ggml ne = [T_compr, vae_dim, B], i.e.
@@ -73,8 +75,6 @@ bool run_encoder_single_shot(const EncoderWeights& w, const AcousticConfig& cfg,
     ggml_free(ctx);
     return true;
 }
-
-}  // namespace
 
 // One streaming chunk on the encoder graph kept in `cache` (built on its
 // first chunk), each conv's input tail kept there for the next call.

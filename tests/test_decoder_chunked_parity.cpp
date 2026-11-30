@@ -7,6 +7,7 @@
 #include "vibevoice.h"
 #include "vibevoice_tts.hpp"
 #include "acoustic_tokenizer.hpp"
+#include "test_util.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -14,8 +15,9 @@
 #include <vector>
 
 int main() {
-    const char* model_env = std::getenv("VIBEVOICE_TTS_MODEL");
-    if (!model_env || !*model_env) { std::fprintf(stderr, "skip: set VIBEVOICE_TTS_MODEL\n"); return 77; }
+    std::vector<const char*> env;
+    if (!need_files("test_decoder_chunked_parity", {"VIBEVOICE_TTS_MODEL"}, &env)) return 77;
+    const char* model_env = env[0];
     vv::VibeVoiceModel model;
     if (!vv::vibevoice_load(model_env, &model)) { std::fprintf(stderr, "FAIL: load\n"); return 1; }
     if (model.variant != "realtime-0.5b") { std::fprintf(stderr, "FAIL: want realtime-0.5b got %s\n", model.variant.c_str()); return 2; }

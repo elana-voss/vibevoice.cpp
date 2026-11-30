@@ -20,20 +20,15 @@
 #include <vector>
 
 int main() {
-    const char* tts15b = std::getenv("VIBEVOICE_TTS_15B_MODEL");
-    const char* tok_p  = std::getenv("VIBEVOICE_TOKENIZER");
-    const char* ref_a  = std::getenv("VIBEVOICE_REF_WAV");
-    const char* ref_b  = std::getenv("VIBEVOICE_REF_WAV_2");
-
-    if (!file_ok(tts15b) || !file_ok(tok_p) || !file_ok(ref_a) || !file_ok(ref_b)) {
-        std::fprintf(stderr,
-            "skip: multi-speaker test needs VIBEVOICE_{TTS_15B_MODEL,"
-            "TOKENIZER,REF_WAV,REF_WAV_2} all set to valid "
-            "files (got 15b=%s tok=%s ref0=%s ref1=%s)\n",
-            tts15b ? tts15b : "(null)", tok_p ? tok_p : "(null)",
-            ref_a ? ref_a : "(null)", ref_b ? ref_b : "(null)");
+    std::vector<const char*> env;
+    if (!need_files("test_15b_multispeaker",
+                    {"VIBEVOICE_TTS_15B_MODEL", "VIBEVOICE_TOKENIZER", "VIBEVOICE_REF_WAV",
+                     "VIBEVOICE_REF_WAV_2"}, &env))
         return 77;
-    }
+    const char* tts15b = env[0];
+    const char* tok_p = env[1];
+    const char* ref_a = env[2];
+    const char* ref_b = env[3];
 
     // ---- 1. load 1.5B + tokenizer ----
     vv::VibeVoiceModel m15;
