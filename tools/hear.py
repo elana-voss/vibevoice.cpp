@@ -11,9 +11,11 @@ spelt out (Whisper writes either). Match share: 2 x the longest common word
 sequence / (sent words + heard words), so a word left out, added or out of
 order lowers it; the same measure as the SillyTavern extension's
 tools/testbed/hear.mjs. Prints the share and both texts; exits 0 when the
-share reaches the threshold, 1 below it, 2 when the server cannot be asked.
+share reaches the threshold, 1 below it, 2 when the server cannot be asked
+or its reply is no JSON object (tests/test_hear.py).
 """
 import argparse
+import http.client
 import json
 import re
 import sys
@@ -58,7 +60,10 @@ def transcribe(url, wav_bytes, language):
     req = urllib.request.Request(url.rstrip("/") + "/inference", data=b"".join(parts), method="POST",
                                  headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
     with urllib.request.urlopen(req, timeout=300) as r:
-        return str(json.loads(r.read().decode("utf-8")).get("text", "")).strip()
+        reply = json.loads(r.read().decode("utf-8"))
+    if not isinstance(reply, dict):
+        raise ValueError(f"reply is no JSON object: {reply!r:.80}")
+    return str(reply.get("text", "")).strip()
 
 
 def main():
@@ -69,11 +74,14 @@ def main():
     ap.add_argument("--threshold", type=float, default=0.8)
     ap.add_argument("--language", default="auto")
     a = ap.parse_args()
+    # Whisper may write a character the console's code page lacks (a music note).
+    sys.stdout.reconfigure(errors="replace")
     try:
         with open(a.wav, "rb") as f:
             wav = f.read()
         heard = transcribe(a.whisper, wav, a.language)
-    except (OSError, ValueError) as e:  # URLError is an OSError; a bad JSON reply a ValueError
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        # URLError is an OSError; a bad JSON reply a ValueError; a cut-off one an HTTPException.
         print(f"hear: cannot transcribe {a.wav}: {e}")
         return 2
     share = match_share(words(a.text), words(heard))
@@ -84,4 +92,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as e:  # a crash would exit 1, which means "not heard"
+        print(f"hear: failed: {e!r}")
+        sys.exit(2)

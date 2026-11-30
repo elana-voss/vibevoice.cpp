@@ -61,10 +61,16 @@ if(VIBEVOICE_TEST_LARGE)
     vv_add_test(test_15b_voice_store)
     # test_15b_multispeaker hears its render by tools/hear.py (whisper-server
     # at VIBEVOICE_WHISPER_URL); without Python 3 it skips by name.
+    # (Python3_EXECUTABLE is "..-NOTFOUND", not empty, when none is found.)
     find_package(Python3 COMPONENTS Interpreter)
-    target_compile_definitions(test_15b_multispeaker PRIVATE
-        VV_PYTHON="${Python3_EXECUTABLE}"
-        VV_HEAR_PY="${CMAKE_CURRENT_SOURCE_DIR}/../tools/hear.py")
+    if(Python3_Interpreter_FOUND)
+        target_compile_definitions(test_15b_multispeaker PRIVATE
+            VV_PYTHON="${Python3_EXECUTABLE}"
+            VV_HEAR_PY="${CMAKE_CURRENT_SOURCE_DIR}/../tools/hear.py")
+        # hear.py's own test: a fake whisper-server, no model.
+        add_test(NAME test_hear COMMAND ${Python3_EXECUTABLE}
+                 ${CMAKE_CURRENT_SOURCE_DIR}/test_hear.py)
+    endif()
     set_tests_properties(test_encoder_chunked_parity test_decoder_chunked_parity
                          test_generate_stream_parity test_capi_stream
                          test_15b_smoke test_15b_multispeaker
